@@ -108,6 +108,20 @@ const requireSocialAccess = async (req, res, next) => {
             return res.status(403).json({ error: 'Your account is suspended.', reason: banRes.data.reason });
         }
 
+        // Mutes block writes but not viewing. Wrapped so a missing table on an
+        // older database cannot break the feed.
+        try {
+            const muteRes = await db.execute({
+                sql: 'SELECT reason, expires_at FROM social_mutes WHERE user_id = ?',
+                args: [user.id]
+            });
+            const mute = muteRes.rows[0];
+            const muteActive = mute && (!mute.expires_at || new Date(mute.expires_at) > new Date());
+            if (muteActive && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+                return res.status(403).json({ error: 'You are muted in the Social Hub.', reason: mute.reason });
+            }
+        } catch (e) { /* social_mutes table not present yet */ }
+
         req.userId = user.id;
         next();
     } catch(err) {

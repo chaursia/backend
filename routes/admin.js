@@ -1,6 +1,8 @@
 const express = require('express');
 const { db, supabase } = require('../db');
-const { requireAdmin, getAuthorizedAdminEmails } = require('../middleware/adminAuth');
+const { requireAdmin, isAuthorizedAdminEmail } = require('../middleware/adminAuth');
+const { csrfProtection } = require('../middleware/csrf');
+const { loginLimiter, recordLoginFailure, clearLoginFailures } = require('../middleware/rateLimit');
 const { createSupabaseServerClient } = require('../utils/supabaseServer');
 const sysLogger = require('../utils/logger');
 const { logActivity } = require('../utils/activityLogger');
@@ -60,6 +62,38 @@ function respondOrRedirect(req, res, redirectUrl, data, err) {
 
 // Apply admin protection to all routes in this file
 router.use(requireAdmin);
+
+// CSRF protection for every state-changing request (login is exempt inside).
+router.use(csrfProtection);
+
+// Role enforcement.
+//   viewer      → read-only (except logout)
+//   moderator   → day-to-day actions, but no settings or account deletion
+//   super_admin → everything
+const isSafeMethod = (m) => ['GET', 'HEAD', 'OPTIONS'].includes(m);
+router.use((req, res, next) => {
+    const path = req.path || '';
+    if (path === '/login' || path === '/logout') return next();
+
+    if (req.adminRole === 'viewer' && !isSafeMethod(req.method)) {
+        return res.status(403).send('Your admin role is read-only (viewer).');
+    }
+
+    if (req.adminRole !== 'super_admin') {
+        const restricted =
+            path.startsWith('/app-settings') ||
+            path.startsWith('/app-update') ||
+            path.startsWith('/media-settings');
+        const deletingUser =
+            /^\/users\/[^/]+\/action$/.test(path) && req.body && req.body._action === 'delete';
+
+        if (restricted || deletingUser) {
+            return res.status(403).send('This action requires the super admin role.');
+        }
+    }
+
+    next();
+});
 
 // Add Template Globals (Sidebar helpers)
 router.use(async (req, res, next) => {
@@ -196,7 +230,7 @@ router.get('/login', (req, res) => {
  * requireAdmin keep working unchanged; only the credential exchange moved from
  * an OAuth redirect to a form post.
  */
-router.post('/login', async (req, res) => {
+router.post('/login', loginLimiter, async (req, res) => {
     // JSON clients (e.g. the mobile app or a script) get JSON back instead of
     // a redirect, matching respondOrRedirect's convention elsewhere.
     const wantsJson = req.xhr || (req.get('Accept') || '').includes('json');
@@ -220,6 +254,7 @@ router.post('/login', async (req, res) => {
         if (error || !data?.user) {
             // Deliberately vague: do not reveal whether the email exists or the
             // password was merely wrong.
+            recordLoginFailure(req);
             console.warn(`[admin/login] Failed sign-in attempt for ${email}: ${error?.message}`);
             const msg = 'Invalid email or password.';
             return wantsJson
@@ -228,16 +263,19 @@ router.post('/login', async (req, res) => {
                     '&email=' + encodeURIComponent(email));
         }
 
-        // Reject non-allowlisted accounts here rather than letting them in and
+        // Reject disallowed accounts here rather than letting them in and
         // bouncing them out on the next request.
-        if (!getAuthorizedAdminEmails().includes((data.user.email || '').toLowerCase())) {
+        if (!isAuthorizedAdminEmail(data.user.email)) {
             await supabaseServer.auth.signOut();
+            recordLoginFailure(req);
             console.warn(`[admin/login] Access Denied: ${data.user.email}`);
             const msg = 'Access denied. This account is not authorized for the admin panel.';
             return wantsJson
                 ? res.status(403).json({ error: msg })
                 : res.redirect('/admin/login?error=' + encodeURIComponent(msg));
         }
+
+        clearLoginFailures(req);
 
         logActivity('admin_login', 'Admin Login', `${data.user.email} signed in to the admin panel.`, {
             icon: 'shield',
@@ -269,8 +307,17 @@ router.post('/login', async (req, res) => {
 //  DASHBOARD
 // ─────────────────────────────────────────────
 
+// Short-lived cache for the dashboard aggregates: COUNT(*) over several tables
+// on every page load is needless load when the numbers barely change.
+let dashboardCache = { data: null, at: 0 };
+const DASHBOARD_CACHE_MS = 30 * 1000;
+
 router.get('/', async (req, res) => {
     try {
+        if (dashboardCache.data && Date.now() - dashboardCache.at < DASHBOARD_CACHE_MS) {
+            return res.render('dashboard', dashboardCache.data);
+        }
+
         const [
             usersCountRes, profilesCompletedRes, recentUsersRes, activeTodayRes, bansRes,
             facultyRes, eventsRes, postsRes
@@ -290,7 +337,7 @@ router.get('/', async (req, res) => {
         const totalUsers = usersCountRes.rows[0].count;
         const profilesDone = profilesCompletedRes.rows[0].count;
 
-        res.render('dashboard', {
+        const viewData = {
             stats: {
                 totalUsers,
                 profilesCompleted: profilesDone,
@@ -304,7 +351,10 @@ router.get('/', async (req, res) => {
             recentUsers: recentUsersRes.rows,
             appVersion:  appSettings.version,
             appForce:    appSettings.force,
-        });
+        };
+
+        dashboardCache = { data: viewData, at: Date.now() };
+        res.render('dashboard', viewData);
     } catch (err) {
         console.error('Dashboard Error:', err);
         res.status(500).send('Internal Server Error');
@@ -412,17 +462,26 @@ router.get('/users/:id', async (req, res) => {
         if (userRes.rows.length === 0) return res.status(404).send('User not found');
         const user = userRes.rows[0];
 
-        // Also check for ban status
-        const { data: ban } = await supabase
-            .from('user_bans')
-            .select('*')
-            .eq('college_id', user.college_id)
-            .eq('is_active', true)
-            .maybeSingle();
+        // Current ban + full ban history for this student
+        const [{ data: ban }, { data: banHistory }] = await Promise.all([
+            supabase
+                .from('user_bans')
+                .select('*')
+                .eq('college_id', user.college_id)
+                .eq('is_active', true)
+                .maybeSingle(),
+            supabase
+                .from('user_bans')
+                .select('*')
+                .eq('college_id', user.college_id)
+                .order('created_at', { ascending: false })
+                .limit(20)
+        ]);
 
         res.render('user-detail', {
             user,
             ban,
+            banHistory: banHistory || [],
             flash: req.query.banned ? { type: 'success', message: 'User has been banned.' } :
                    req.query.unbanned ? { type: 'success', message: 'Ban has been lifted.' } :
                    req.query.saved ? { type: 'success', message: 'Profile updated successfully.' } : null
@@ -446,14 +505,26 @@ router.get('/users/:id/edit', async (req, res) => {
 });
 
 router.post('/users/:id/edit', async (req, res) => {
-    const { name, roll_no, email, course, branch, semester, barcode_id } = req.body;
+    const { name, roll_no, email, phone, course, branch, semester, section, barcode_id, profile_image, profile_complete } = req.body;
     try {
+        // Every field the edit form submits is persisted. Previously section,
+        // phone, profile_image and profile_complete were silently dropped.
         await db.execute({
-            sql: 'UPDATE users SET name = ?, roll_no = ?, email = ?, course = ?, branch = ?, semester = ?, barcode_id = ? WHERE id = ?',
-            args: [name, roll_no, email, course, branch, parseInt(semester), barcode_id, req.params.id]
+            sql: `UPDATE users SET
+                    name = ?, roll_no = ?, email = ?, phone = ?, course = ?, branch = ?,
+                    semester = ?, section = ?, barcode_id = ?, profile_image = ?,
+                    profile_complete = ?, updated_at = CURRENT_TIMESTAMP
+                  WHERE id = ?`,
+            args: [
+                name, roll_no, email, phone, course, branch,
+                semester ? parseInt(semester, 10) : null,
+                section, barcode_id, profile_image || null,
+                profile_complete === '1' ? 1 : 0,
+                req.params.id
+            ]
         });
 
-            await logAudit(req.adminUser, 'edit_user', 'user', req.params.id, { name, roll_no });
+        await logAudit(req.adminUser, 'edit_user', 'user', req.params.id, { name, roll_no });
         respondOrRedirect(req, res, `/admin/users/${req.params.id}?saved=1`);
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -517,14 +588,29 @@ router.post('/users/:id/action', async (req, res) => {
 // ─────────────────────────────────────────────
 
 router.get('/bans', async (req, res) => {
+    const search = (req.query.q || '').trim();
+    const status = ['active', 'inactive', 'all'].includes(req.query.status) ? req.query.status : 'active';
     try {
-        const { data: bans } = await supabase
+        let query = supabase
             .from('user_bans')
             .select('*')
-            .eq('is_active', true)
             .order('created_at', { ascending: false });
 
-        res.render('bans', { bans: bans || [] });
+        if (status !== 'all') {
+            query = query.eq('is_active', status === 'active');
+        }
+        if (search) {
+            // PostgREST `or` uses commas/parentheses as syntax: strip them.
+            const term = search.replace(/[,()]/g, ' ').trim();
+            if (term) {
+                query = query.or(`college_id.ilike.%${term}%,user_name.ilike.%${term}%,reason.ilike.%${term}%`);
+            }
+        }
+
+        const { data: bans, error } = await query;
+        if (error) throw error;
+
+        res.render('bans', { bans: bans || [], search, status });
     } catch (err) {
         res.status(500).send('Error: ' + err.message);
     }
@@ -554,6 +640,22 @@ router.post('/bans/:id/unban', async (req, res) => {
             }).catch(() => {});
         }
 
+        respondOrRedirect(req, res, '/admin/bans');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+// Re-apply a previously lifted ban (permanent).
+router.post('/bans/:id/reactivate', async (req, res) => {
+    try {
+        const { error } = await supabase
+            .from('user_bans')
+            .update({ is_active: true, expires_at: null, updated_at: new Date() })
+            .eq('id', req.params.id);
+
+        if (error) throw error;
+        await logAudit(req.adminUser, 'reactivate_ban', 'ban_record', req.params.id);
         respondOrRedirect(req, res, '/admin/bans');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -658,10 +760,51 @@ router.post('/announcements', async (req, res) => {
     }
 });
 
+// The announcements list links here and announcement-form.ejs posts here, but
+// neither handler existed, so editing an announcement was a dead end.
+router.get('/announcements/:id/edit', async (req, res) => {
+    try {
+        const { data: announcement, error } = await supabase
+            .from('announcements')
+            .select('*')
+            .eq('id', req.params.id)
+            .single();
+
+        if (error || !announcement) return res.status(404).send('Announcement not found');
+        res.render('announcement-form', { announcement });
+    } catch (err) {
+        res.status(500).send('Error: ' + err.message);
+    }
+});
+
+router.post('/announcements/:id/edit', async (req, res) => {
+    const { title, body, target_course, target_branch, target_semester, publish_at } = req.body;
+    try {
+        const { error } = await supabase
+            .from('announcements')
+            .update({
+                title,
+                body,
+                target_course: target_course || null,
+                target_branch: target_branch || null,
+                target_semester: target_semester ? parseInt(target_semester) : null,
+                publish_at: publish_at || null,
+            })
+            .eq('id', req.params.id);
+
+        if (error) throw error;
+        await logAudit(req.adminUser, 'edit_announcement', 'announcement', req.params.id, { title });
+        respondOrRedirect(req, res, '/admin/announcements');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
 router.post('/announcements/:id/delete', async (req, res) => {
     try {
         const { error } = await supabase.from('announcements').delete().eq('id', req.params.id);
         if (error) throw error;
+        await logAudit(req.adminUser, 'delete_announcement', 'announcement', req.params.id);
         respondOrRedirect(req, res, '/admin/announcements');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -743,6 +886,7 @@ router.post('/mail/templates/:id/delete', async (req, res) => {
             .eq('id', req.params.id);
 
         if (error) throw error;
+        await logAudit(req.adminUser, 'delete_template', 'mail_template', req.params.id);
         res.redirect('/admin/mail/templates');
     } catch (err) {
         res.status(500).send('Delete failed');
@@ -795,16 +939,34 @@ router.get('/mail/compose', async (req, res) => {
         console.log('Raw Branches Sample:', (branchesRes.rows || []).slice(0, 2));
         console.log(`Final Lists -> Br: ${branches.length}, Sem: ${semesters.length}, Sec: ${sections.length}`);
 
+        // Resend support: prefill the composer from a past mailing.
+        let prefill = null;
+        if (req.query.mailId) {
+            const { data: mailing } = await supabase
+                .from('admin_mailings')
+                .select('subject, body, target_criteria')
+                .eq('id', req.query.mailId)
+                .maybeSingle();
+            if (mailing) {
+                prefill = {
+                    subject: mailing.subject || '',
+                    body: mailing.body || '',
+                    target: mailing.target_criteria || {}
+                };
+            }
+        }
+
         res.render('mail-compose', { 
             templates: templatesRes.data || [],
             branches,
             semesters,
-            sections
+            sections,
+            prefill
         });
     } catch (err) {
         console.error('Compose Error:', err);
         res.render('mail-compose', { 
-            templates: [], branches: [], semesters: [], sections: [] 
+            templates: [], branches: [], semesters: [], sections: [], prefill: null
         });
     }
 });
@@ -845,25 +1007,40 @@ router.post('/mail/send', upload.array('attachments', 3), async (req, res) => {
 
         if (students.length === 0) {
             // Cleanup files if no recipients
-            files.forEach(f => fs.unlinkSync(f.path));
+            files.forEach(f => { try { fs.unlinkSync(f.path); } catch (e) {} });
             return respondOrRedirect(req, res, null, null, new Error('No student found matching criteria'));
         }
 
-        // Send personalized emails in a loop
+        // Send in small concurrent batches. A fully sequential loop over a big
+        // audience easily exceeds the serverless function timeout.
+        const BATCH_SIZE = 10;
+        const MAX_RECIPIENTS = 500;
+        if (students.length > MAX_RECIPIENTS) {
+            files.forEach(f => { try { fs.unlinkSync(f.path); } catch (e) {} });
+            return respondOrRedirect(req, res, null, null, new Error(`Too many recipients (${students.length}). Narrow the audience to ${MAX_RECIPIENTS} or fewer.`));
+        }
+
         let sentCount = 0;
         let skipCount = 0;
+        const failures = [];
 
-        for (const student of students) {
-            try {
-                await sendPersonalizedEmail(student, subject, body, { 
+        for (let i = 0; i < students.length; i += BATCH_SIZE) {
+            const batch = students.slice(i, i + BATCH_SIZE);
+            const results = await Promise.allSettled(batch.map(student =>
+                sendPersonalizedEmail(student, subject, body, {
                     attachments: files,
-                    isHtml: isHtml 
-                });
-                sentCount++;
-            } catch (mailErr) {
-                console.error(`Failed to send mail to ${student.email}:`, mailErr.message);
-                skipCount++;
-            }
+                    isHtml: isHtml
+                })
+            ));
+            results.forEach((result, idx) => {
+                if (result.status === 'fulfilled') {
+                    sentCount++;
+                } else {
+                    skipCount++;
+                    failures.push(`${batch[idx].email}: ${result.reason?.message || result.reason}`);
+                    console.error(`Failed to send mail to ${batch[idx].email}:`, result.reason?.message);
+                }
+            });
         }
 
         // Cleanup temporary files
@@ -883,6 +1060,7 @@ router.post('/mail/send', upload.array('attachments', 3), async (req, res) => {
             },
             recipient_count: sentCount,
             status: skipCount === 0 ? 'sent' : 'partially_failed',
+            error_message: failures.length ? failures.slice(0, 20).join('; ') : null,
             sent_by: req.adminUser?.id
         });
 
@@ -901,21 +1079,36 @@ router.post('/mail/send', upload.array('attachments', 3), async (req, res) => {
 //  SYSTEM MONITORING
 // ─────────────────────────────────────────────
 
+// Shared filter builder for the audit log page and its CSV export.
+function auditQueryFilters(query, filters) {
+    if (filters.action) query = query.ilike('action', `%${filters.action}%`);
+    if (filters.admin) query = query.ilike('admin_email', `%${filters.admin}%`);
+    if (filters.from) query = query.gte('created_at', filters.from);
+    if (filters.to) query = query.lte('created_at', `${filters.to}T23:59:59`);
+    return query;
+}
+
+function auditFiltersFromQuery(query) {
+    return {
+        action: (query.action || '').trim(),
+        admin: (query.admin || '').trim(),
+        from: (query.from || '').trim(),
+        to: (query.to || '').trim(),
+    };
+}
+
 router.get('/audit-logs', async (req, res) => {
-    const page = parseInt(req.query.page) || 1;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
     const limit = 20;
     const offset = (page - 1) * limit;
+    const filters = auditFiltersFromQuery(req.query);
 
     try {
         const [logsRes, countRes] = await Promise.all([
-            supabase
-                .from('admin_audit_logs')
-                .select('*')
+            auditQueryFilters(supabase.from('admin_audit_logs').select('*'), filters)
                 .order('created_at', { ascending: false })
                 .range(offset, offset + limit - 1),
-            supabase
-                .from('admin_audit_logs')
-                .select('id', { count: 'exact', head: true })
+            auditQueryFilters(supabase.from('admin_audit_logs').select('id', { count: 'exact', head: true }), filters)
         ]);
 
         if (logsRes.error) throw logsRes.error;
@@ -923,18 +1116,56 @@ router.get('/audit-logs', async (req, res) => {
         const totalLogs = countRes.count || 0;
         const totalPages = Math.ceil(totalLogs / limit);
 
-        res.render('audit-logs', { 
+        res.render('audit-logs', {
             logs: logsRes.data || [],
             page,
-            totalPages
+            totalPages,
+            filters
         });
     } catch (err) {
         res.status(500).send('Error loading audit logs: ' + err.message);
     }
 });
 
-router.get('/server-logs', (req, res) => {
-    res.render('server-logs', { logs: sysLogger.getLogs() });
+router.get('/audit-logs/export', async (req, res) => {
+    const filters = auditFiltersFromQuery(req.query);
+    try {
+        const { data, error } = await auditQueryFilters(supabase.from('admin_audit_logs').select('*'), filters)
+            .order('created_at', { ascending: false })
+            .limit(5000);
+        if (error) throw error;
+
+        const headers = ['id', 'created_at', 'admin_email', 'action', 'target_type', 'target_id', 'metadata'];
+        const csv = [headers.join(',')];
+        for (const row of data || []) {
+            csv.push(headers.map(h => {
+                let v = row[h];
+                if (v == null) v = '';
+                else if (typeof v === 'object') v = JSON.stringify(v);
+                return `"${String(v).replace(/"/g, '""')}"`;
+            }).join(','));
+        }
+
+        res.setHeader('Content-Type', 'text/csv');
+        res.setHeader('Content-Disposition', 'attachment; filename="audit-logs.csv"');
+        res.send(csv.join('\n'));
+    } catch (err) {
+        res.status(500).send('Audit log export failed: ' + err.message);
+    }
+});
+
+router.get('/server-logs', async (req, res) => {
+    let persisted = [];
+    try {
+        const { data } = await supabase
+            .from('server_logs')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(100);
+        persisted = data || [];
+    } catch (e) { /* table may not exist yet */ }
+
+    res.render('server-logs', { logs: sysLogger.getLogs(), persisted });
 });
 
 router.get('/server-logs/data', (req, res) => {
@@ -1169,15 +1400,22 @@ router.post('/social/post', (req, res, next) => {
 // ─────────────────────────────────────────────
 
 router.get('/social', async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = 25;
+    const offset = (page - 1) * limit;
     try {
-        const [postsRes, reportsRes, adminRes] = await Promise.all([
-            db.execute(`
+        const [postsRes, reportsRes, adminRes, countRes] = await Promise.all([
+            db.execute({
+                sql: `
                 SELECT p.*, u.name as author_name, u.semester, u.section, u.verify_badge, u.profile_image as author_avatar,
-                (SELECT COUNT(*) FROM post_reports WHERE post_id = p.id AND status = 'pending') as report_count
+                (SELECT COUNT(*) FROM post_reports WHERE post_id = p.id AND status = 'pending') as report_count,
+                (SELECT COUNT(*) FROM post_comments WHERE post_id = p.id) as comments_count
                 FROM social_posts p 
                 JOIN users u ON p.user_id = u.id 
-                ORDER BY p.created_at DESC LIMIT 50
-            `),
+                ORDER BY p.created_at DESC LIMIT ? OFFSET ?
+            `,
+                args: [limit, offset]
+            }),
             db.execute(`
                 SELECT r.*, p.content, u.name as reporter_name
                 FROM post_reports r
@@ -1186,14 +1424,33 @@ router.get('/social', async (req, res) => {
                 WHERE r.status = 'pending'
                 ORDER BY r.created_at DESC
             `),
-            db.execute("SELECT * FROM users WHERE college_id = 'SYSTEM_ADMIN'")
+            db.execute("SELECT * FROM users WHERE college_id = 'SYSTEM_ADMIN'"),
+            db.execute('SELECT COUNT(*) as count FROM social_posts')
         ]);
 
+        const totalPosts = countRes.rows[0].count;
+        const totalPages = Math.max(1, Math.ceil(totalPosts / limit));
+
+        // media_url is either a legacy "url|publicId" string or a JSON array of
+        // such entries. The view used split('|')[0] unconditionally, which
+        // produced a broken URL for the JSON format.
+        const firstMediaUrl = (mediaUrl) => {
+            if (!mediaUrl) return null;
+            try {
+                const parsed = JSON.parse(mediaUrl);
+                if (Array.isArray(parsed) && parsed.length > 0) return String(parsed[0]).split('|')[0];
+            } catch (e) { /* legacy format, fall through */ }
+            return String(mediaUrl).split('|')[0];
+        };
+
         res.render('admin-social', {
-            posts: postsRes.rows || [],
+            posts: (postsRes.rows || []).map(p => Object.assign({}, p, { media_first_url: firstMediaUrl(p.media_url) })),
             reports: reportsRes.rows || [],
             adminItem: adminRes.rows[0] || null,
-            flash: null
+            flash: null,
+            page,
+            totalPages,
+            totalPosts
         });
     } catch (err) {
         res.status(500).send('Error loading social moderation: ' + err.message);
@@ -1223,6 +1480,7 @@ router.post('/social/post/:id/delete', async (req, res) => {
         }
 
         await db.execute({ sql: `DELETE FROM social_posts WHERE id = ?`, args: [req.params.id]});
+        await logAudit(req.adminUser, 'delete_social_post', 'post', req.params.id);
         respondOrRedirect(req, res, '/admin/social?success=1');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -1232,6 +1490,67 @@ router.post('/social/post/:id/delete', async (req, res) => {
 router.post('/social/report/:id/dismiss', async (req, res) => {
     try {
         await db.execute({ sql: `UPDATE post_reports SET status = 'dismissed' WHERE id = ?`, args: [req.params.id]});
+        await logAudit(req.adminUser, 'dismiss_report', 'post_report', req.params.id);
+        respondOrRedirect(req, res, '/admin/social?success=1');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+// ── Comment moderation ─────────────────────────────────────────
+router.get('/social/post/:id/comments', async (req, res) => {
+    try {
+        const comments = await db.execute({
+            sql: `SELECT c.id, c.content, c.created_at, c.user_id, u.name as author_name
+                  FROM post_comments c
+                  LEFT JOIN users u ON c.user_id = u.id
+                  WHERE c.post_id = ?
+                  ORDER BY c.created_at ASC
+                  LIMIT 500`,
+            args: [req.params.id]
+        });
+        res.json(comments.rows);
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+router.post('/social/comment/:id/delete', async (req, res) => {
+    try {
+        await db.execute({ sql: 'DELETE FROM post_comments WHERE id = ?', args: [req.params.id] });
+        await logAudit(req.adminUser, 'delete_social_comment', 'post_comment', req.params.id);
+        res.json({ success: true });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// ── Mute (blocks social writes without banning the account) ────
+router.post('/social/user/:id/mute', async (req, res) => {
+    try {
+        const hours = Math.min(720, Math.max(1, parseInt(req.body.hours, 10) || 24));
+        const expiresAt = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+        await db.execute({
+            sql: `INSERT OR REPLACE INTO social_mutes (user_id, muted_by, reason, expires_at)
+                  VALUES (?, ?, ?, ?)`,
+            args: [
+                req.params.id,
+                req.adminUser?.id ? String(req.adminUser.id) : null,
+                req.body.reason || 'Muted by admin',
+                expiresAt
+            ]
+        });
+        await logAudit(req.adminUser, 'mute_social_user', 'user', req.params.id, { hours });
+        respondOrRedirect(req, res, '/admin/social?success=1');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+router.post('/social/user/:id/unmute', async (req, res) => {
+    try {
+        await db.execute({ sql: 'DELETE FROM social_mutes WHERE user_id = ?', args: [req.params.id] });
+        await logAudit(req.adminUser, 'unmute_social_user', 'user', req.params.id);
         respondOrRedirect(req, res, '/admin/social?success=1');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -1402,25 +1721,42 @@ router.post('/media-settings/library', async (req, res) => {
 // ─────────────────────────────────────────────
 
 router.get('/library', async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = 24;
+    const offset = (page - 1) * limit;
     try {
         const search = (req.query.q || '').trim();
-        let sql = `SELECT ld.*, u.profile_image as uploader_image
-                   FROM library_documents ld
-                   LEFT JOIN users u ON ld.user_id = u.id`;
-        const args = [];
+        let where = '';
+        const filterArgs = [];
         if (search) {
-            sql += ` WHERE ld.caption LIKE ? OR ld.mime_type LIKE ?`;
-            args.push(`%${search}%`, `%${search}%`);
+            where = ` WHERE ld.caption LIKE ? OR ld.mime_type LIKE ?`;
+            filterArgs.push(`%${search}%`, `%${search}%`);
         }
-        sql += ` ORDER BY ld.created_at DESC`;
 
-        const docsRes = await db.execute({ sql, args });
+        const [docsRes, countRes] = await Promise.all([
+            db.execute({
+                sql: `SELECT ld.*, u.profile_image as uploader_image
+                      FROM library_documents ld
+                      LEFT JOIN users u ON ld.user_id = u.id${where}
+                      ORDER BY ld.created_at DESC LIMIT ? OFFSET ?`,
+                args: [...filterArgs, limit, offset]
+            }),
+            db.execute({
+                sql: `SELECT COUNT(*) as count FROM library_documents ld${where}`,
+                args: filterArgs
+            })
+        ]);
         let documents = docsRes.rows || [];
+        const totalDocuments = countRes.rows[0].count;
+        const totalPages = Math.max(1, Math.ceil(totalDocuments / limit));
 
         res.render('admin-library', {
             documents,
             search,
             viewMode: req.query.view || 'grid',
+            page,
+            totalPages,
+            totalDocuments,
             flash: req.query.success ? { type: 'success', message: 'Document uploaded successfully' } :
                    req.query.deleted ? { type: 'success', message: 'Document deleted successfully' } :
                    req.query.error ? { type: 'error', message: req.query.error } : null
@@ -1441,7 +1777,7 @@ router.post('/library/upload', libraryUpload.single('document'), async (req, res
         }
 
         const { uploadFile: uploadToB2 } = require('../services/b2Service');
-        const result = await uploadToB2(req.file.buffer, req.file.originalname, req.file.mimetype);
+        const result = await uploadToB2(req.file.buffer, req.file.originalname, req.file.mimetype, 'library_documents/');
 
         await db.execute({
             sql: `INSERT INTO library_documents (user_id, user_name, caption, b2_file_name, b2_file_id, mime_type, file_size)
@@ -1907,19 +2243,39 @@ router.post('/calendar/clear', async (req, res) => {
 // ─────────────────────────────────────────────
 
 router.get('/chat', async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = 100;
+    const offset = (page - 1) * limit;
     try {
-        const [messagesRes, bansRes] = await Promise.all([
-            db.execute({ sql: 'SELECT * FROM chat_messages ORDER BY is_pinned DESC, created_at ASC' }),
-            db.execute({ sql: 'SELECT cb.*, u.name as user_name FROM chat_bans cb LEFT JOIN users u ON cb.user_id = u.id ORDER BY cb.created_at DESC' })
+        const [messagesRes, bansRes, countRes] = await Promise.all([
+            db.execute({
+                sql: 'SELECT * FROM chat_messages ORDER BY is_pinned DESC, created_at DESC LIMIT ? OFFSET ?',
+                args: [limit, offset]
+            }),
+            db.execute({ sql: 'SELECT cb.*, u.name as user_name FROM chat_bans cb LEFT JOIN users u ON cb.user_id = u.id ORDER BY cb.created_at DESC' }),
+            db.execute('SELECT COUNT(*) as count FROM chat_messages')
         ]);
+
+        const total = countRes.rows[0].count;
+        const totalPages = Math.max(1, Math.ceil(total / limit));
+
+        // Malformed JSON in either column used to 500 the whole admin chat page.
+        const safeParse = (raw, fallback) => {
+            try {
+                const parsed = JSON.parse(raw || '');
+                return parsed ?? fallback;
+            } catch (e) {
+                return fallback;
+            }
+        };
 
         const messages = messagesRes.rows.map(m => ({
             ...m,
-            mentions: JSON.parse(m.mentions || '[]'),
-            reactions: JSON.parse(m.reactions || '{}'),
+            mentions: safeParse(m.mentions, []),
+            reactions: safeParse(m.reactions, {}),
         }));
 
-        res.render('chat', { messages, bans: bansRes.rows, flash: null });
+        res.render('chat', { messages, bans: bansRes.rows, flash: null, page, totalPages, total });
     } catch (err) {
         res.status(500).send('Error: ' + err.message);
     }
@@ -1975,6 +2331,7 @@ router.post('/chat/pin/:id', async (req, res) => {
             sql: 'UPDATE chat_messages SET is_pinned = 1 WHERE id = ?',
             args: [req.params.id]
         });
+        await logAudit(req.adminUser, 'pin_chat_message', 'chat', req.params.id);
         respondOrRedirect(req, res, '/admin/chat');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -1987,6 +2344,7 @@ router.post('/chat/unpin/:id', async (req, res) => {
             sql: 'UPDATE chat_messages SET is_pinned = 0 WHERE id = ?',
             args: [req.params.id]
         });
+        await logAudit(req.adminUser, 'unpin_chat_message', 'chat', req.params.id);
         respondOrRedirect(req, res, '/admin/chat');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -2004,6 +2362,7 @@ router.post('/chat/send', async (req, res) => {
             args: [message.trim(), parent_id || null]
         });
 
+        await logAudit(req.adminUser, 'send_chat_message', 'chat', 'moderator');
         respondOrRedirect(req, res, '/admin/chat');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);

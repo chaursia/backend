@@ -7,6 +7,23 @@
             <p class="text-gray-500 text-sm mt-1">All active and past bans</p>
         </div>
 
+        <form action="/admin/bans" method="GET" class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-5 flex flex-wrap gap-3 items-end">
+            <div class="flex-1 min-w-[200px]">
+                <label class="text-xs font-semibold text-gray-500 block mb-1">Search</label>
+                <input name="q" value="<%= search %>" placeholder="College ID, name or reason..." class="w-full text-sm border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30">
+            </div>
+            <div>
+                <label class="text-xs font-semibold text-gray-500 block mb-1">Status</label>
+                <select name="status" class="text-sm border border-gray-200 rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500/30">
+                    <option value="active" <%= status === 'active' ? 'selected' : '' %>>Active</option>
+                    <option value="inactive" <%= status === 'inactive' ? 'selected' : '' %>>Lifted</option>
+                    <option value="all" <%= status === 'all' ? 'selected' : '' %>>All</option>
+                </select>
+            </div>
+            <button type="submit" class="bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium px-5 py-2.5 rounded-xl transition-colors">Filter</button>
+            <a href="/admin/bans" class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-4 py-2.5 rounded-xl transition-colors">Clear</a>
+        </form>
+
         <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
             <div class="overflow-x-auto">
                 <table class="w-full text-sm">
@@ -38,16 +55,21 @@
                                 <%= b.expires_at ? new Date(b.expires_at).toLocaleDateString('en-IN') : 'Permanent' %>
                             </td>
                             <td class="px-6 py-4">
-                                <% if (b.is_active) { %>
+                                <% const banExpired = b.expires_at && new Date(b.expires_at) < new Date(); %>
+                                <% if (b.is_active && !banExpired) { %>
                                 <span class="inline-flex items-center text-xs font-medium text-red-700 bg-red-100 px-2.5 py-1 rounded-full">Active</span>
                                 <% } else { %>
-                                <span class="inline-flex items-center text-xs font-medium text-gray-500 bg-gray-100 px-2.5 py-1 rounded-full">Expired</span>
+                                <span class="inline-flex items-center text-xs font-medium text-gray-500 bg-gray-100 px-2.5 py-1 rounded-full"><%= banExpired ? 'Expired' : 'Lifted' %></span>
                                 <% } %>
                             </td>
                             <td class="px-6 py-4 text-right">
                                 <% if (b.is_active) { %>
                                 <form action="/admin/bans/<%= b.id %>/unban" method="POST" class="inline" onsubmit="submitForm(this,event)">
                                     <button type="submit" class="text-xs font-medium text-green-600 hover:text-green-800 px-3 py-1.5 rounded-lg hover:bg-green-50 transition-colors">Lift Ban</button>
+                                </form>
+                                <% } else { %>
+                                <form action="/admin/bans/<%= b.id %>/reactivate" method="POST" class="inline" onsubmit="submitForm(this,event)">
+                                    <button type="submit" class="text-xs font-medium text-red-600 hover:text-red-800 px-3 py-1.5 rounded-lg hover:bg-red-50 transition-colors">Re-activate</button>
                                 </form>
                                 <% } %>
                             </td>

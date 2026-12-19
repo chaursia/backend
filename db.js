@@ -12,17 +12,24 @@ if (url) {
 }
 
 const db = createClient({
-  url: url || 'file:local.db', 
+  url: url || 'file:local.db',
   authToken: authToken,
 });
 
 
 /**
  * Initialize the database schema.
+ *
+ * Every table is created first with its full column set; only afterwards are
+ * legacy ALTER TABLE migrations applied (for databases created by older
+ * versions). The previous version ran the ALTERs before the CREATEs and
+ * swallowed every error, so on a fresh database the columns belonging to
+ * tables that did not exist yet were silently never added. The social tables
+ * were not created at all.
  */
 async function initDb() {
   try {
-    // 1. Core Users Table
+    // ── Core tables ──────────────────────────────────────────────
     await db.execute(`
       CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -38,60 +45,13 @@ async function initDb() {
         profile_image TEXT,
         barcode_id TEXT,
         profile_complete BOOLEAN DEFAULT 0,
+        last_active_at DATETIME,
+        verify_badge INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
     `);
 
-    // 2. Faculty Table
-    await db.execute(`
-      CREATE TABLE IF NOT EXISTS faculty (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        employee_id TEXT UNIQUE NOT NULL,
-        name TEXT NOT NULL,
-        designation TEXT,
-        department TEXT,
-        email TEXT,
-        phone TEXT,
-        qualification TEXT,
-        specialization TEXT,
-        is_active BOOLEAN DEFAULT 1,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 2. Ensure columns are present (Simple safeguards for existing tables)
-    const columns = [
-      "ALTER TABLE users ADD COLUMN barcode_id TEXT",
-      "ALTER TABLE users ADD COLUMN profile_complete BOOLEAN DEFAULT 0",
-      "ALTER TABLE users ADD COLUMN profile_image TEXT",
-      "ALTER TABLE users ADD COLUMN last_active_at DATETIME",
-      "ALTER TABLE faculty ADD COLUMN profile_image TEXT",
-      "ALTER TABLE chat_messages ADD COLUMN is_pinned INTEGER DEFAULT 0",
-      "ALTER TABLE chat_messages ADD COLUMN semester INTEGER",
-      "ALTER TABLE chat_messages ADD COLUMN section TEXT",
-      "ALTER TABLE chat_messages ADD COLUMN verify_badge INTEGER DEFAULT 0",
-      "ALTER TABLE users ADD COLUMN verify_badge INTEGER DEFAULT 0",
-      "ALTER TABLE chat_bans ADD COLUMN is_active INTEGER DEFAULT 1",
-      "ALTER TABLE chat_bans ADD COLUMN expires_at DATETIME",
-      "ALTER TABLE social_posts ADD COLUMN video_url TEXT",
-      "ALTER TABLE social_posts ADD COLUMN video_file_id TEXT",
-      "ALTER TABLE social_posts ADD COLUMN video_thumbnail TEXT",
-      "ALTER TABLE social_posts ADD COLUMN b2_file_id TEXT",
-      "ALTER TABLE social_posts ADD COLUMN b2_file_name TEXT",
-      "ALTER TABLE chat_messages ADD COLUMN voice_url TEXT",
-    ];
-
-    for (const sql of columns) {
-      try {
-        await db.execute(sql);
-      } catch (e) {
-        // Silently skip if column already exists or table is locked
-      }
-    }
-
-    // 3. Faculty Table
     await db.execute(`
       CREATE TABLE IF NOT EXISTS faculty (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,7 +70,6 @@ async function initDb() {
       );
     `);
 
-    // 4. Calendar Events Table
     await db.execute(`
       CREATE TABLE IF NOT EXISTS calendar_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -122,7 +81,6 @@ async function initDb() {
       );
     `);
 
-    // 5. App Config (key-value settings)
     await db.execute(`
       CREATE TABLE IF NOT EXISTS app_config (
         key TEXT PRIMARY KEY,
@@ -131,7 +89,7 @@ async function initDb() {
       );
     `);
 
-    // 6. Chat Messages Table
+    // ── Chat ────────────────────────────────────────────────────
     await db.execute(`
       CREATE TABLE IF NOT EXISTS chat_messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,12 +104,28 @@ async function initDb() {
         message_type TEXT DEFAULT 'text',
         gif_url TEXT,
         sticker_url TEXT,
+        voice_url TEXT,
         is_deleted INTEGER DEFAULT 0,
+        is_pinned INTEGER DEFAULT 0,
+        semester INTEGER,
+        section TEXT,
+        verify_badge INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
     `);
 
-    // 7. Library Documents Table
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS chat_bans (
+        user_id INTEGER PRIMARY KEY,
+        banned_by INTEGER,
+        reason TEXT,
+        is_active INTEGER DEFAULT 1,
+        expires_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // ── Library ─────────────────────────────────────────────────
     await db.execute(`
       CREATE TABLE IF NOT EXISTS library_documents (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -166,23 +140,120 @@ async function initDb() {
       );
     `);
 
-    // 8. Chat Bans Table
+    // ── Social feed ─────────────────────────────────────────────
     await db.execute(`
-      CREATE TABLE IF NOT EXISTS chat_bans (
-        user_id INTEGER PRIMARY KEY,
-        banned_by INTEGER,
+      CREATE TABLE IF NOT EXISTS social_posts (
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        content TEXT,
+        media_url TEXT,
+        media_type TEXT,
+        video_url TEXT,
+        video_file_id TEXT,
+        video_thumbnail TEXT,
+        b2_file_id TEXT,
+        b2_file_name TEXT,
+        b2_all_files TEXT,
+        original_post_id TEXT,
+        is_repost INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS post_likes (
+        post_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (post_id, user_id)
+      );
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS post_comments (
+        id TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
+        content TEXT NOT NULL,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS post_reports (
+        id TEXT PRIMARY KEY,
+        post_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL,
         reason TEXT,
-        is_active INTEGER DEFAULT 1,
+        status TEXT DEFAULT 'pending',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
+    // ── Social mutes (blocks writes, not viewing) ───────────────
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS social_mutes (
+        user_id INTEGER PRIMARY KEY,
+        muted_by TEXT,
+        reason TEXT,
         expires_at DATETIME,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
     `);
 
-    // Index for the barcode lookup performed by /id/scanQR. Without this, every
-    // physical-barcode scan was a full table scan of users.
-    await db.execute(`
-      CREATE INDEX IF NOT EXISTS idx_users_barcode_id ON users(barcode_id);
-    `).catch(() => { /* index already exists */ });
+    // ── Legacy column migrations (existing databases only) ──────
+    // Each statement is expected to fail with "duplicate column name" on an
+    // up-to-date database, so failures are intentionally ignored.
+    const columns = [
+      "ALTER TABLE users ADD COLUMN barcode_id TEXT",
+      "ALTER TABLE users ADD COLUMN profile_complete BOOLEAN DEFAULT 0",
+      "ALTER TABLE users ADD COLUMN profile_image TEXT",
+      "ALTER TABLE users ADD COLUMN last_active_at DATETIME",
+      "ALTER TABLE users ADD COLUMN verify_badge INTEGER DEFAULT 0",
+      "ALTER TABLE faculty ADD COLUMN profile_image TEXT",
+      "ALTER TABLE chat_messages ADD COLUMN is_pinned INTEGER DEFAULT 0",
+      "ALTER TABLE chat_messages ADD COLUMN semester INTEGER",
+      "ALTER TABLE chat_messages ADD COLUMN section TEXT",
+      "ALTER TABLE chat_messages ADD COLUMN verify_badge INTEGER DEFAULT 0",
+      "ALTER TABLE chat_messages ADD COLUMN voice_url TEXT",
+      "ALTER TABLE chat_bans ADD COLUMN is_active INTEGER DEFAULT 1",
+      "ALTER TABLE chat_bans ADD COLUMN expires_at DATETIME",
+      "ALTER TABLE social_posts ADD COLUMN video_url TEXT",
+      "ALTER TABLE social_posts ADD COLUMN video_file_id TEXT",
+      "ALTER TABLE social_posts ADD COLUMN video_thumbnail TEXT",
+      "ALTER TABLE social_posts ADD COLUMN b2_file_id TEXT",
+      "ALTER TABLE social_posts ADD COLUMN b2_file_name TEXT",
+      "ALTER TABLE social_posts ADD COLUMN b2_all_files TEXT",
+      "ALTER TABLE social_posts ADD COLUMN original_post_id TEXT",
+      "ALTER TABLE social_posts ADD COLUMN is_repost INTEGER DEFAULT 0",
+    ];
+
+    for (const sql of columns) {
+      try {
+        await db.execute(sql);
+      } catch (e) {
+        // Column already exists (or table is locked): nothing to do.
+      }
+    }
+
+    // ── Indexes ────────────────────────────────────────────────
+    // The barcode index backs the lookup performed by /id/scanQR; without it
+    // every physical-barcode scan was a full table scan of users.
+    const indexes = [
+      'CREATE INDEX IF NOT EXISTS idx_users_barcode_id ON users(barcode_id)',
+      'CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_social_posts_created ON social_posts(created_at)',
+      'CREATE INDEX IF NOT EXISTS idx_post_likes_post ON post_likes(post_id)',
+      'CREATE INDEX IF NOT EXISTS idx_post_comments_post ON post_comments(post_id)',
+      'CREATE INDEX IF NOT EXISTS idx_post_reports_post_status ON post_reports(post_id, status)',
+    ];
+    for (const sql of indexes) {
+      try {
+        await db.execute(sql);
+      } catch (e) {
+        // Index already exists.
+      }
+    }
 
     console.log('✅ Database initialized successfully');
   } catch (error) {
@@ -195,7 +266,7 @@ async function initDb() {
  */
 async function checkConnection() {
   try {
-    const result = await db.execute("SELECT 1");
+    await db.execute("SELECT 1");
     return { status: "connected", message: "Successfully connected to Turso" };
   } catch (error) {
     return { status: "error", message: error.message };
@@ -225,4 +296,4 @@ async function fixupBans() {
 initDb();
 fixupBans();
 
-module.exports = { db, checkConnection, supabase };
+module.exports = { db, checkConnection, supabase, initDb };

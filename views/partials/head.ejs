@@ -64,3 +64,30 @@ function showToast(message, type = 'success') {
     setTimeout(() => { t.classList.add('translate-x-full', 'opacity-0'); setTimeout(() => t.remove(), 300); }, 3500);
 }
 </script>
+<script>
+    // ── CSRF: attach the token to every form and same-origin fetch ──
+    (function () {
+        const token = '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>';
+        if (!token) return;
+        function addToken(form) {
+            if (form.querySelector('input[name="_csrf"]')) return;
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = '_csrf';
+            input.value = token;
+            form.appendChild(input);
+        }
+        document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('form').forEach(addToken));
+        const originalFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+            init = init || {};
+            const method = (init.method || 'GET').toUpperCase();
+            if (method !== 'GET' && method !== 'HEAD') {
+                const headers = new Headers(init.headers || {});
+                headers.set('x-csrf-token', token);
+                init.headers = headers;
+            }
+            return originalFetch(input, init);
+        };
+    })();
+</script>

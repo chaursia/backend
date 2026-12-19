@@ -30,18 +30,20 @@
                             <tr><td colspan="5" class="py-20 text-center text-gray-400 italic">No emails sent yet.</td></tr>
                         <% } %>
                         <% mailings.forEach(function(m) { %>
+                        <% const tc = m.target_criteria || {}; %>
                         <tr class="hover:bg-gray-50/50 transition-colors">
                             <td class="px-6 py-4">
                                 <span class="font-semibold text-gray-900 block truncate max-w-xs"><%= m.subject %></span>
+                                <a href="/admin/mail/compose?mailId=<%= m.id %>" class="text-[11px] text-blue-600 hover:underline">Resend</a>
                             </td>
                             <td class="px-6 py-4">
                                 <div class="flex flex-wrap gap-1">
-                                    <% if (!m.target_criteria.course && !m.target_criteria.branch && !m.target_criteria.semester) { %>
+                                    <% if (!tc.branch && !tc.semester && !tc.section && !tc.individual) { %>
                                         <span class="text-[10px] bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full font-medium">All Students</span>
                                     <% } else { %>
-                                        <% if (m.target_criteria.course) { %><span class="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full font-medium"><%= m.target_criteria.course %></span><% } %>
-                                        <% if (m.target_criteria.branch) { %><span class="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-medium"><%= m.target_criteria.branch %></span><% } %>
-                                        <% if (m.target_criteria.semester) { %><span class="text-[10px] bg-purple-50 text-purple-600 px-2 py-0.5 rounded-full font-medium">Sem <%= m.target_criteria.semester %></span><% } %>
+                                        <% if (tc.course) { %><span class="text-[10px] bg-blue-50 text-blue-600 px-2 py-0.5 rounded-full font-medium"><%= tc.course %></span><% } %>
+                                        <% if (tc.branch) { %><span class="text-[10px] bg-indigo-50 text-indigo-600 px-2 py-0.5 rounded-full font-medium"><%= tc.branch %></span><% } %>
+                                        <% if (tc.semester) { %><span class="text-[10px] bg-purple-50 text-purple-600 px-2 py-0.5 rounded-full font-medium">Sem <%= tc.semester %></span><% } %>
                                     <% } %>
                                 </div>
                             </td>
@@ -53,6 +55,11 @@
                                     <span class="inline-flex items-center gap-1.5 text-[10px] font-bold text-green-700 bg-green-50 px-2.5 py-1 rounded-full border border-green-100">
                                         <div class="w-1.5 h-1.5 rounded-full bg-green-500"></div>
                                         COMPLETED
+                                    </span>
+                                <% } else if (m.status === 'partially_failed') { %>
+                                    <span class="inline-flex items-center gap-1.5 text-[10px] font-bold text-amber-700 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-100" title="<%= m.error_message %>">
+                                        <div class="w-1.5 h-1.5 rounded-full bg-amber-500"></div>
+                                        PARTIAL
                                     </span>
                                 <% } else { %>
                                     <span class="inline-flex items-center gap-1.5 text-[10px] font-bold text-red-700 bg-red-50 px-2.5 py-1 rounded-full border border-red-100" title="<%= m.error_message %>">

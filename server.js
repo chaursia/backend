@@ -110,14 +110,20 @@ process.on('unhandledRejection', (reason, promise) => {
  * api/index.js — so chat_messages grew without bound forever in production.
  */
 const CLEANUP_SECRET = process.env.CLEANUP_SECRET;
+const CRON_SECRET = process.env.CRON_SECRET;
 
-app.post('/internal/cleanup-chat', async (req, res) => {
+// app.all, not app.post: Vercel Cron issues a GET request. When CRON_SECRET is
+// set in the project, Vercel also sends it as "Authorization: Bearer <secret>",
+// so that header is accepted in addition to ?secret= and x-cleanup-secret.
+app.all('/internal/cleanup-chat', async (req, res) => {
+    const validSecrets = [CLEANUP_SECRET, CRON_SECRET].filter(Boolean);
     // If no secret is configured the endpoint stays disabled rather than open.
-    if (!CLEANUP_SECRET) {
+    if (validSecrets.length === 0) {
         return res.status(503).json({ error: 'Cleanup endpoint not configured.' });
     }
-    const provided = req.headers['x-cleanup-secret'] || req.query.secret;
-    if (!provided || provided !== CLEANUP_SECRET) {
+    const bearer = String(req.headers['authorization'] || '').replace(/^Bearer\s+/i, '');
+    const provided = req.headers['x-cleanup-secret'] || req.query.secret || bearer;
+    if (!provided || !validSecrets.includes(String(provided))) {
         return res.status(401).json({ error: 'Unauthorized.' });
     }
 

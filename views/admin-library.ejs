@@ -27,7 +27,7 @@
                 <% } %>
             </form>
             <div class="flex items-center justify-between mt-4">
-                <p class="text-xs text-gray-400"><%= documents.length %> document<%= documents.length !== 1 ? 's' : '' %></p>
+                <p class="text-xs text-gray-400"><%= totalDocuments %> document<%= totalDocuments !== 1 ? 's' : '' %></p>
                 <div class="flex items-center gap-1 bg-gray-100 rounded-lg p-0.5">
                     <a href="?view=grid<%= search ? '&q=' + encodeURIComponent(search) : '' %>" class="px-3 py-1.5 rounded-md text-xs font-medium transition-colors <%= viewMode === 'grid' ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:text-gray-700' %>">
                         <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 inline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
@@ -69,7 +69,6 @@
                         <button onclick="deleteDoc('<%= doc.id %>', this)" class="w-8 h-8 bg-white/90 backdrop-blur rounded-lg flex items-center justify-center text-gray-600 hover:text-red-600 shadow-sm" title="Delete">
                                 <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
                             </button>
-                        </form>
                     </div>
                 </div>
                 <div class="p-4">
@@ -122,6 +121,20 @@
                     <% } %>
                 </tbody>
             </table>
+        </div>
+        <% } %>
+
+        <% if (totalPages > 1) { %>
+        <div class="flex items-center justify-between mt-5 bg-white rounded-2xl border border-gray-100 px-6 py-4">
+            <span class="text-sm text-gray-500">Page <%= page %> of <%= totalPages %></span>
+            <div class="flex gap-2">
+                <% if (page > 1) { %>
+                <a href="/admin/library?page=<%= page - 1 %>&view=<%= viewMode %><%= search ? '&q=' + encodeURIComponent(search) : '' %>" class="px-3 py-1.5 text-sm font-medium text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors">← Prev</a>
+                <% } %>
+                <% if (page < totalPages) { %>
+                <a href="/admin/library?page=<%= page + 1 %>&view=<%= viewMode %><%= search ? '&q=' + encodeURIComponent(search) : '' %>" class="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition-colors">Next →</a>
+                <% } %>
+            </div>
         </div>
         <% } %>
     </main>

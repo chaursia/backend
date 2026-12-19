@@ -89,7 +89,9 @@ router.get('/', async (req, res) => {
 router.get('/:id', async (req, res) => {
     try {
         const result = await db.execute({
-            sql: 'SELECT * FROM faculty WHERE id = ? AND is_active = 1',
+            sql: `SELECT id, employee_id, name, designation, department, email, phone,
+                         qualification, specialization, profile_image, is_active, created_at
+                  FROM faculty WHERE id = ? AND is_active = 1`,
             args: [req.params.id]
         });
 

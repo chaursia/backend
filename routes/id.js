@@ -1,6 +1,6 @@
 const express = require('express');
 const { getQR, scanQR } = require('../services/idService');
-const { getUserById, getUserByCollegeId } = require('../services/authService');
+const { getUserById } = require('../services/authService');
 const sessionStore = require('../utils/sessionStore');
 const { supabase } = require('../db');
 
@@ -30,32 +30,36 @@ router.get('/getQR', async (req, res) => {
         }
     } catch (e) { /* Non-fatal: allow if DB is unreachable */ }
 
-    let sessionId = req.headers['authorization'];
-    const collegeIdParam = req.query.collegeId;
-    let userId;
-
-    if (sessionId) {
-        // Clean up "Bearer " prefix if it exists
-        if (sessionId.toLowerCase().startsWith('bearer ')) {
-            sessionId = sessionId.slice(7);
-        }
-        const session = sessionStore.decrypt(sessionId);
-        if (session && session.user_id) {
-            userId = session.user_id;
-        }
+    // A valid session is required. The former "?collegeId=" fallback let
+    // anyone mint a QR for any student without proving who they are.
+    let sessionId = req.headers['authorization'] || req.headers['x-session-id'];
+    if (!sessionId) {
+        return res.status(401).json({ error: 'Unauthorized: No session provided' });
+    }
+    if (sessionId.toLowerCase().startsWith('bearer ')) {
+        sessionId = sessionId.slice(7);
     }
 
     try {
-        let user;
-        if (userId) {
-            user = await getUserById(userId);
-        } else if (collegeIdParam) {
-            // Fallback: Fetch by collegeId (Roll No) if session decryption fails
-            user = await getUserByCollegeId(collegeIdParam);
+        const session = sessionStore.decrypt(sessionId);
+        if (!session || !session.user_id) {
+            return res.status(401).json({ error: 'Invalid or expired session' });
         }
 
+        const user = await getUserById(session.user_id);
         if (!user) {
-            return res.status(401).json({ error: 'Unauthorized: No valid session or collegeId provided' });
+            return res.status(404).json({ error: 'User not found' });
+        }
+
+        // Bans apply to QR generation as well.
+        const { data: ban } = await supabase
+            .from('user_bans')
+            .select('reason')
+            .eq('college_id', user.college_id)
+            .eq('is_active', true)
+            .maybeSingle();
+        if (ban) {
+            return res.status(403).json({ error: 'Your account is suspended.', reason: ban.reason });
         }
 
         const qrData = getQR(user.college_id);

@@ -11,7 +11,7 @@
       </div>
       <div>
         <h1 class="text-base font-semibold">Chat Control</h1>
-        <p class="text-[11px] text-white/70"><%= messages.length %> messages · <%= bans.length %> banned</p>
+        <p class="text-[11px] text-white/70">Page <%= page %> / <%= totalPages %> · <%= total %> messages · <%= bans.length %> banned</p>
       </div>
     </div>
     <div class="flex items-center gap-2">
@@ -19,6 +19,8 @@
         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/></svg>
         Ban
       </button>
+      <% if (page > 1) { %><a href="/admin/chat?page=<%= page - 1 %>" class="text-xs font-medium bg-white/15 hover:bg-white/25 px-3 py-1.5 rounded-lg transition-colors">← Prev</a><% } %>
+      <% if (page < totalPages) { %><a href="/admin/chat?page=<%= page + 1 %>" class="text-xs font-medium bg-white/15 hover:bg-white/25 px-3 py-1.5 rounded-lg transition-colors">Next →</a><% } %>
       <button onclick="selectAll()" class="text-xs font-medium bg-white/15 hover:bg-white/25 px-3 py-1.5 rounded-lg transition-colors">Select All</button>
       <button onclick="deleteSelected()" class="text-xs font-medium bg-red-500/80 hover:bg-red-500 px-3 py-1.5 rounded-lg transition-colors flex items-center gap-1.5">
         <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>

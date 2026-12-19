@@ -52,14 +52,14 @@
                             </div>
                             <div>
                                 <label class="text-sm font-semibold text-gray-700 block mb-1.5">Email Subject</label>
-                                <input type="text" name="subject" required placeholder="Important Update: Campus Events" 
+                                <input type="text" name="subject" required value="<%= prefill ? prefill.subject : '' %>" placeholder="Important Update: Campus Events" 
                                        class="w-full text-sm border border-gray-200 rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400">
                             </div>
 
                             <div>
                                 <label class="text-sm font-semibold text-gray-700 block mb-1.5">Message Content</label>
                                 <textarea name="body" required rows="12" placeholder="Dear Students, {{name}}..." 
-                                          class="w-full text-sm border border-gray-200 rounded-xl px-4 py-3 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"></textarea>
+                                          class="w-full text-sm border border-gray-200 rounded-xl px-4 py-3 font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400"><%= prefill ? prefill.body : '' %></textarea>
                             </div>
 
                             <!-- File Attachments -->
@@ -82,7 +82,7 @@
                                     <label class="text-xs font-semibold text-blue-700 block mb-1.5">Specific Student (Optional)</label>
                                     <div class="flex gap-2">
                                         <div class="relative flex-1">
-                                            <input type="text" name="target_individual" placeholder="Enter Roll No or Email Address" 
+                                            <input type="text" name="target_individual" value="<%= prefill && prefill.target.individual ? prefill.target.individual : '' %>" placeholder="Enter Roll No or Email Address" 
                                                    class="w-full text-sm border border-gray-200 rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30">
                                             <div class="absolute right-3 top-2 text-[10px] text-gray-400 font-medium">Individual Mode</div>
                                         </div>
@@ -96,7 +96,7 @@
                                         <select name="target_branch" class="w-full text-xs border border-gray-200 rounded-lg px-3 py-2 focus:outline-none">
                                             <option value="">All Branches</option>
                                             <% branches.forEach(b => { %>
-                                                <option value="<%= b %>"><%= b %></option>
+                                                <option value="<%= b %>" <%= prefill && String(prefill.target.branch || '') === String(b) ? 'selected' : '' %>><%= b %></option>
                                             <% }) %>
                                         </select>
                                     </div>
@@ -105,7 +105,7 @@
                                         <select name="target_semester" class="w-full text-xs border border-gray-200 rounded-lg px-3 py-2 focus:outline-none">
                                             <option value="">All Semesters</option>
                                             <% semesters.forEach(s => { %>
-                                                <option value="<%= s %>">Semester <%= s %></option>
+                                                <option value="<%= s %>" <%= prefill && String(prefill.target.semester || '') === String(s) ? 'selected' : '' %>>Semester <%= s %></option>
                                             <% }) %>
                                         </select>
                                     </div>
@@ -114,7 +114,7 @@
                                         <select name="target_section" class="w-full text-xs border border-gray-200 rounded-lg px-3 py-2 focus:outline-none">
                                             <option value="">All Sections</option>
                                             <% sections.forEach(sec => { %>
-                                                <option value="<%= sec %>">Section <%= sec %></option>
+                                                <option value="<%= sec %>" <%= prefill && String(prefill.target.section || '') === String(sec) ? 'selected' : '' %>>Section <%= sec %></option>
                                             <% }) %>
                                         </select>
                                     </div>
@@ -123,6 +123,9 @@
                         </div>
 
                         <div class="mt-8 flex gap-3">
+                            <button type="button" onclick="previewMail()" class="px-6 py-3 border border-gray-200 text-gray-600 font-medium rounded-xl hover:bg-gray-50 transition-colors text-sm">
+                                Preview
+                            </button>
                             <button type="submit" class="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-xl transition-all shadow-lg shadow-blue-500/20 text-sm">
                                 Send Broadcast Mail
                             </button>
@@ -194,6 +197,26 @@
     </main>
 </div>
 
+<!-- Preview Modal -->
+<div id="previewModal" class="hidden fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl w-full max-w-2xl max-h-[80vh] overflow-hidden shadow-xl flex flex-col">
+        <div class="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
+            <div>
+                <h2 class="text-lg font-bold text-gray-900">Email Preview</h2>
+                <p id="previewSubject" class="text-xs text-gray-500 mt-0.5"></p>
+            </div>
+            <button type="button" onclick="document.getElementById('previewModal').classList.add('hidden')" class="p-1.5 rounded-full hover:bg-gray-100 transition-colors">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+        </div>
+        <div id="previewBody" class="p-6 overflow-y-auto text-sm text-gray-800"></div>
+        <div class="px-6 py-4 border-t border-gray-100 flex justify-between items-center">
+            <p class="text-[10px] text-gray-400">Placeholders are shown with sample student data.</p>
+            <button type="button" onclick="document.getElementById('previewModal').classList.add('hidden')" class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-5 py-2.5 rounded-xl transition-colors">Close</button>
+        </div>
+    </div>
+</div>
+
 <script>
     const selector = document.getElementById('templateSelector');
     if (selector) {
@@ -220,6 +243,30 @@
             selector.dispatchEvent(new Event('change'));
         }
     });
+
+    function previewMail() {
+        const subject = document.querySelector('input[name="subject"]').value;
+        let body = document.querySelector('textarea[name="body"]').value;
+        const isHtml = document.querySelector('input[name="content_type"]:checked').value === 'html';
+        const samples = {
+            '{{name}}': 'John Doe',
+            '{{roll_no}}': '2100123',
+            '{{branch}}': 'Computer Science',
+            '{{semester}}': '6',
+            '{{section}}': 'A'
+        };
+        Object.keys(samples).forEach(k => { body = body.split(k).join(samples[k]); });
+
+        document.getElementById('previewSubject').textContent = subject || '(no subject)';
+        const preview = document.getElementById('previewBody');
+        preview.classList.toggle('whitespace-pre-wrap', !isHtml);
+        if (isHtml) {
+            preview.innerHTML = body || '<span class="text-gray-400">(empty message)</span>';
+        } else {
+            preview.textContent = body;
+        }
+        document.getElementById('previewModal').classList.remove('hidden');
+    }
 </script>
 </body>
 </html>

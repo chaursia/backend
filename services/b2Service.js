@@ -39,11 +39,30 @@ async function getUploadUrl(auth) {
     return json;
 }
 
-async function uploadFile(buffer, originalName, mimeType) {
+/** Object-name prefixes this app is allowed to write under. */
+const ALLOWED_UPLOAD_PREFIXES = ['social_documents/', 'library_documents/', 'chat_voice/'];
+
+/**
+ * Upload a buffer to B2 under an allowed prefix.
+ *
+ * The prefix used to be hardcoded to social_documents/ for every caller, which
+ * made library admin uploads undownloadable and undeletable: the library API
+ * only accepts names under library_documents/.
+ */
+async function uploadFile(buffer, originalName, mimeType, prefix = 'social_documents/') {
     const auth = await authorize();
     const uploadInfo = await getUploadUrl(auth);
     const uuid = crypto.randomUUID();
-    const b2FileName = `social_documents/${uuid}_${originalName}`;
+    const safePrefix = ALLOWED_UPLOAD_PREFIXES.includes(prefix) ? prefix : 'social_documents/';
+    // The name becomes part of the B2 key and is later re-validated by the
+    // library/chat/social sanitizers, which reject traversal segments. Strip
+    // path separators and control characters here so a hostile original name
+    // cannot produce an object that can never be deleted again.
+    const safeOriginal = String(originalName || 'file')
+        .replace(/[\\/\u0000-\u001f\u007f]/g, '_')
+        .replace(/\.\./g, '_')
+        .slice(0, 200);
+    const b2FileName = `${safePrefix}${uuid}_${safeOriginal}`;
     const sha1 = crypto.createHash('sha1').update(buffer).digest('hex');
     const res = await fetch(uploadInfo.uploadUrl, {
         method: 'POST',

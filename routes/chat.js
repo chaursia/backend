@@ -97,11 +97,18 @@ router.get('/messages', async (req, res) => {
         // table grew. Deleted rows are excluded so soft-deleted messages stop
         // being returned at all.
         const MESSAGES_PAGE_SIZE = 200;
+        // Newest 200 first, then presented pinned-first / oldest-first. A plain
+        // "ORDER BY created_at ASC LIMIT 200" forever returned the OLDEST 200
+        // messages, so once history grew past the limit new messages never
+        // reached clients.
         const messagesRes = await db.execute({
-            sql: `SELECT * FROM chat_messages
-                  WHERE is_deleted = 0
-                  ORDER BY is_pinned DESC, created_at ASC
-                  LIMIT ${MESSAGES_PAGE_SIZE}`,
+            sql: `SELECT * FROM (
+                    SELECT * FROM chat_messages
+                    WHERE is_deleted = 0
+                    ORDER BY created_at DESC
+                    LIMIT ${MESSAGES_PAGE_SIZE}
+                  )
+                  ORDER BY is_pinned DESC, created_at ASC`,
             args: []
         });
 

@@ -93,6 +93,8 @@
                             {label: 'Section', value: user.section},
                             {label: 'Phone', value: user.phone},
                             {label: 'Barcode ID', value: user.barcode_id},
+                            {label: 'Last Active', value: user.last_active_at ? new Date(user.last_active_at).toLocaleString('en-IN') : null},
+                            {label: 'Verified Badge', value: user.verify_badge ? 'Yes' : 'No'},
                         ]; %>
                         <% fields.forEach(function(f) { %>
                         <div>
@@ -125,6 +127,28 @@
                             </div>
                         </div>
                     </div>
+                </div>
+
+                <div class="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
+                    <h3 class="font-semibold text-gray-900 mb-4 text-base">Ban History</h3>
+                    <% if (!banHistory || banHistory.length === 0) { %>
+                    <p class="text-sm text-gray-400">No bans on record.</p>
+                    <% } else { %>
+                    <div class="space-y-3">
+                        <% banHistory.forEach(function (b) { %>
+                        <div class="flex items-start justify-between gap-3 border-b border-gray-50 pb-3">
+                            <div>
+                                <p class="text-sm font-medium text-gray-900"><%= b.reason || 'No reason given' %></p>
+                                <p class="text-xs text-gray-400">
+                                    <%= b.created_at ? new Date(b.created_at).toLocaleString('en-IN') : '—' %>
+                                    <%= b.expires_at ? ' · Expires ' + new Date(b.expires_at).toLocaleDateString('en-IN') : ' · Permanent' %>
+                                </p>
+                            </div>
+                            <span class="text-xs font-medium px-2 py-1 rounded-full <%= b.is_active ? 'text-red-700 bg-red-100' : 'text-gray-500 bg-gray-100' %>"><%= b.is_active ? 'Active' : 'Lifted' %></span>
+                        </div>
+                        <% }); %>
+                    </div>
+                    <% } %>
                 </div>
             </div>
         </div>

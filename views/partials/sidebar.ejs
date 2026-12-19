@@ -163,7 +163,7 @@
             </div>
             <div class="flex-1 min-w-0">
                 <p class="text-white text-xs font-medium truncate"><%= adminUser ? adminUser.email : 'Admin' %></p>
-                <p class="text-gray-500 text-xs">Super Admin</p>
+                <p class="text-gray-500 text-xs"><%= typeof adminRole !== 'undefined' ? adminRole.split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') : 'Admin' %></p>
             </div>
             <form method="post" action="/admin/logout" class="inline">
                 <button type="submit" title="Logout" class="text-gray-500 hover:text-red-400 transition-colors">
