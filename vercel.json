@@ -13,7 +13,7 @@
   "crons": [
     {
       "path": "/internal/cleanup-chat",
-      "schedule": "0 * * * *"
+      "schedule": "0 3 * * *"
     }
   ]
 }
