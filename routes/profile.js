@@ -1,7 +1,7 @@
 const express = require('express');
 const multer = require('multer');
 const sessionStore = require('../utils/sessionStore');
-const { completeProfile, bindBarcode } = require('../services/profileService');
+const { completeProfile, bindBarcode, updateProfileImage } = require('../services/profileService');
 const { supabase } = require('../db');
 
 const router = express.Router();
@@ -81,6 +81,23 @@ router.post('/complete', authenticate, upload.fields([
         res.json(result);
     } catch (error) {
         console.error('❌ Profile completion error:', error);
+        res.status(400).json({ error: error.message });
+    }
+});
+
+/**
+ * POST /profile/image
+ * Replace only the profile picture (camera button on the profile page).
+ */
+router.post('/image', authenticate, upload.single('profileImage'), async (req, res) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ error: 'profileImage is required' });
+        }
+        const result = await updateProfileImage(req.userId, req.file);
+        res.json(result);
+    } catch (error) {
+        console.error('❌ Profile image update error:', error);
         res.status(400).json({ error: error.message });
     }
 });

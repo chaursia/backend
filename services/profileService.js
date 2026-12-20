@@ -102,4 +102,32 @@ async function bindBarcode(userId, barcode) {
     };
 }
 
-module.exports = { completeProfile, bindBarcode };
+/**
+ * Replace just the profile picture.
+ *
+ * The profile page's camera button uses this; completeProfile also sets the
+ * picture but demands an ID card and a barcode.
+ */
+async function updateProfileImage(userId, profileImage) {
+    if (!profileImage) {
+        throw new Error('Profile image is required.');
+    }
+
+    const url = await uploadFile(profileImage.buffer, profileImage.originalname, 'profiles');
+
+    await db.execute({
+        sql: `UPDATE users SET
+            profile_image = ?,
+            updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?`,
+        args: [url, userId]
+    });
+
+    return {
+        success: true,
+        message: 'Profile photo updated.',
+        profile_image: url
+    };
+}
+
+module.exports = { completeProfile, bindBarcode, updateProfileImage };
