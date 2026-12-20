@@ -201,6 +201,20 @@ async function initDb() {
       );
     `);
 
+    // ── Bug reports (submitted from the app) ────────────────────
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS bug_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        status TEXT DEFAULT 'open',
+        admin_note TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+
     // ── Legacy column migrations (existing databases only) ──────
     // Each statement is expected to fail with "duplicate column name" on an
     // up-to-date database, so failures are intentionally ignored.
@@ -248,6 +262,7 @@ async function initDb() {
       'CREATE INDEX IF NOT EXISTS idx_post_likes_post ON post_likes(post_id)',
       'CREATE INDEX IF NOT EXISTS idx_post_comments_post ON post_comments(post_id)',
       'CREATE INDEX IF NOT EXISTS idx_post_reports_post_status ON post_reports(post_id, status)',
+      'CREATE INDEX IF NOT EXISTS idx_bug_reports_status ON bug_reports(status, created_at)',
     ];
     for (const sql of indexes) {
       try {

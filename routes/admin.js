@@ -101,7 +101,7 @@ router.use((req, res, next) => {
 router.use((req, res, next) => {
     if (!isSafeMethod(req.method)) {
         dashboardCache = { data: null, at: 0 };
-        sidebarCountsCache = { banned: 0, pendingReports: 0, at: 0 };
+        sidebarCountsCache = { banned: 0, pendingReports: 0, openBugReports: 0, at: 0 };
     } else {
         res.set('Cache-Control', 'no-store');
     }
@@ -113,15 +113,16 @@ router.use((req, res, next) => {
 // the biggest per-page latency cost, paid even by JSON polling endpoints that
 // never render the sidebar. Now fetched in parallel, cached briefly, and only
 // for actual HTML page loads.
-let sidebarCountsCache = { banned: 0, pendingReports: 0, at: 0 };
+let sidebarCountsCache = { banned: 0, pendingReports: 0, openBugReports: 0, at: 0 };
 const SIDEBAR_COUNTS_TTL_MS = 30 * 1000;
 
 async function getSidebarCounts() {
     if (Date.now() - sidebarCountsCache.at < SIDEBAR_COUNTS_TTL_MS) return sidebarCountsCache;
 
-    const [bansRes, reportsRes] = await Promise.allSettled([
+    const [bansRes, reportsRes, bugsRes] = await Promise.allSettled([
         supabase.from('user_bans').select('id', { count: 'exact' }).eq('is_active', true),
-        db.execute("SELECT COUNT(*) as count FROM post_reports WHERE status = 'pending'")
+        db.execute("SELECT COUNT(*) as count FROM post_reports WHERE status = 'pending'"),
+        db.execute("SELECT COUNT(*) as count FROM bug_reports WHERE status = 'open'")
     ]);
 
     sidebarCountsCache = {
@@ -131,6 +132,9 @@ async function getSidebarCounts() {
         pendingReports: reportsRes.status === 'fulfilled'
             ? (reportsRes.value.rows[0]?.count || 0)
             : sidebarCountsCache.pendingReports,
+        openBugReports: bugsRes.status === 'fulfilled'
+            ? (bugsRes.value.rows[0]?.count || 0)
+            : sidebarCountsCache.openBugReports,
         at: Date.now()
     };
     return sidebarCountsCache;
@@ -149,6 +153,7 @@ router.use(async (req, res, next) => {
 
     res.locals.bannedCount = 0;
     res.locals.pendingReportsCount = 0;
+    res.locals.openBugReportsCount = 0;
 
     // Browser navigations send Accept: text/html; fetch/XHR calls do not.
     const wantsHtml = req.method === 'GET' && (req.get('Accept') || '').includes('text/html');
@@ -156,6 +161,7 @@ router.use(async (req, res, next) => {
         const counts = await getSidebarCounts();
         res.locals.bannedCount = counts.banned;
         res.locals.pendingReportsCount = counts.pendingReports;
+        res.locals.openBugReportsCount = counts.openBugReports;
     }
 
     next();
@@ -1591,6 +1597,94 @@ router.post('/social/user/:id/unmute', async (req, res) => {
         await db.execute({ sql: 'DELETE FROM social_mutes WHERE user_id = ?', args: [req.params.id] });
         await logAudit(req.adminUser, 'unmute_social_user', 'user', req.params.id);
         respondOrRedirect(req, res, '/admin/social?success=1');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+// ─────────────────────────────────────────────
+//  BUG REPORTS
+// ─────────────────────────────────────────────
+
+router.get('/bug-reports', async (req, res) => {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = 20;
+    const offset = (page - 1) * limit;
+    const status = ['open', 'resolved', 'all'].includes(req.query.status) ? req.query.status : 'open';
+    const search = (req.query.q || '').trim();
+
+    try {
+        let where = ' WHERE 1=1';
+        const args = [];
+        if (status !== 'all') {
+            where += ' AND b.status = ?';
+            args.push(status);
+        }
+        if (search) {
+            where += ' AND (b.title LIKE ? OR b.message LIKE ? OR u.name LIKE ? OR u.roll_no LIKE ?)';
+            const pattern = `%${search}%`;
+            args.push(pattern, pattern, pattern, pattern);
+        }
+
+        const [reportsRes, countRes] = await Promise.all([
+            db.execute({
+                sql: `SELECT b.*, u.name as user_name, u.roll_no as user_roll
+                      FROM bug_reports b LEFT JOIN users u ON b.user_id = u.id
+                      ${where}
+                      ORDER BY b.created_at DESC LIMIT ? OFFSET ?`,
+                args: [...args, limit, offset]
+            }),
+            db.execute({
+                sql: `SELECT COUNT(*) as count FROM bug_reports b LEFT JOIN users u ON b.user_id = u.id ${where}`,
+                args
+            })
+        ]);
+
+        const total = countRes.rows[0].count;
+        res.render('bug-reports', {
+            reports: reportsRes.rows,
+            page,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+            total,
+            status,
+            search
+        });
+    } catch (err) {
+        res.status(500).send('Error loading bug reports: ' + err.message);
+    }
+});
+
+router.post('/bug-reports/:id/resolve', async (req, res) => {
+    try {
+        await db.execute({
+            sql: "UPDATE bug_reports SET status = 'resolved', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            args: [req.params.id]
+        });
+        await logAudit(req.adminUser, 'resolve_bug_report', 'bug_report', req.params.id);
+        respondOrRedirect(req, res, '/admin/bug-reports');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+router.post('/bug-reports/:id/reopen', async (req, res) => {
+    try {
+        await db.execute({
+            sql: "UPDATE bug_reports SET status = 'open', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            args: [req.params.id]
+        });
+        await logAudit(req.adminUser, 'reopen_bug_report', 'bug_report', req.params.id);
+        respondOrRedirect(req, res, '/admin/bug-reports');
+    } catch (err) {
+        respondOrRedirect(req, res, null, null, err);
+    }
+});
+
+router.post('/bug-reports/:id/delete', async (req, res) => {
+    try {
+        await db.execute({ sql: 'DELETE FROM bug_reports WHERE id = ?', args: [req.params.id] });
+        await logAudit(req.adminUser, 'delete_bug_report', 'bug_report', req.params.id);
+        respondOrRedirect(req, res, '/admin/bug-reports');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
     }

@@ -279,6 +279,62 @@
                 </div>
             </section>
 
+            <!-- Bug Reports -->
+            <section id="bug-reports" class="mb-16 scroll-mt-24">
+                <h2 class="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-2">
+                    <i data-feather="alert-circle" class="text-amber-500"></i> Bug Reports
+                </h2>
+                <div class="space-y-6">
+                    <div class="endpoint-card bg-white rounded-xl border border-gray-200 overflow-hidden">
+                        <div class="flex items-center gap-4 bg-gray-50 px-6 py-4 border-b border-gray-200">
+                            <span class="px-2 py-1 bg-green-100 text-green-700 text-xs font-bold rounded">POST</span>
+                            <code class="text-sm font-semibold text-gray-900">/api/bug-reports</code>
+                        </div>
+                        <div class="p-6">
+                            <p class="text-sm text-gray-600 mb-4">Submits a bug report from the app. Requires the <code class="bg-gray-100 px-1.5 py-0.5 rounded text-xs font-mono">x-session-id</code> header. Limits: title 200 chars, message 5000 chars, 10 open reports per user.</p>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                    <h4 class="text-xs font-bold text-gray-500 uppercase mb-2">Request Body</h4>
+                                    <div class="bg-gray-900 rounded-lg p-4 font-mono text-xs text-blue-300 overflow-x-auto h-full">
+{
+  "title": "Login button stuck",
+  "message": "After entering my password the button spins forever."
+}
+                                    </div>
+                                </div>
+                                <div>
+                                    <h4 class="text-xs font-bold text-gray-500 uppercase mb-2">201 Response</h4>
+                                    <div class="bg-gray-900 rounded-lg p-4 font-mono text-xs text-green-300 overflow-x-auto h-full">
+{
+  "success": true,
+  "id": 12,
+  "message": "Bug report submitted. Thank you!"
+}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="endpoint-card bg-white rounded-xl border border-gray-200 overflow-hidden">
+                        <div class="flex items-center gap-4 bg-gray-50 px-6 py-4 border-b border-gray-200">
+                            <span class="px-2 py-1 bg-blue-100 text-blue-700 text-xs font-bold rounded">GET</span>
+                            <code class="text-sm font-semibold text-gray-900">/api/bug-reports</code>
+                        </div>
+                        <div class="p-6">
+                            <p class="text-sm text-gray-600 mb-4">Returns the caller's own reports (last 50) with their current status.</p>
+                            <div class="bg-gray-900 rounded-lg p-4 font-mono text-xs text-green-300 overflow-x-auto">
+{
+  "reports": [
+    { "id": 12, "title": "Login button stuck", "status": "open", "created_at": "2026-12-20 09:00:00", "updated_at": "2026-12-20 09:00:00" }
+  ]
+}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- Social Hub Endpoints -->
             <section id="social" class="mb-16 scroll-mt-24">
                 <h2 class="text-2xl font-bold text-gray-900 mb-6 flex items-center gap-2">

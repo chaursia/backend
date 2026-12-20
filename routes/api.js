@@ -28,6 +28,7 @@ router.use(async (req, res, next) => {
         if (!session || !session.user_id) {
             return res.status(401).json({ error: 'Invalid or malformed session footprint.' });
         }
+        req.userId = session.user_id;
 
         // 1. Check Turso DB & Update DAU
         // Use RETURNING to capture their college_id efficiently in one swoop.
@@ -218,6 +219,60 @@ router.get('/class', async (req, res) => {
             total: students.rows.length,
             students: students.rows
         });
+    } catch (error) { handleError(res, error); }
+});
+
+// POST /api/bug-reports
+// Submit a bug report: { "title": "...", "message": "..." }
+router.post('/bug-reports', async (req, res) => {
+    try {
+        const { title, message } = req.body || {};
+        const cleanTitle = typeof title === 'string' ? title.trim() : '';
+        const cleanMessage = typeof message === 'string' ? message.trim() : '';
+
+        if (!cleanTitle || !cleanMessage) {
+            return res.status(400).json({ error: 'Both title and message are required.' });
+        }
+        if (cleanTitle.length > 200) {
+            return res.status(400).json({ error: 'Title is too long (max 200 characters).' });
+        }
+        if (cleanMessage.length > 5000) {
+            return res.status(400).json({ error: 'Message is too long (max 5000 characters).' });
+        }
+
+        // Abuse guard: cap how many unreviewed reports one account can pile up.
+        const openRes = await db.execute({
+            sql: "SELECT COUNT(*) as count FROM bug_reports WHERE user_id = ? AND status = 'open'",
+            args: [req.userId]
+        });
+        if ((openRes.rows[0]?.count || 0) >= 10) {
+            return res.status(429).json({ error: 'Too many open bug reports. Please wait for them to be reviewed.' });
+        }
+
+        const result = await db.execute({
+            sql: 'INSERT INTO bug_reports (user_id, title, message) VALUES (?, ?, ?)',
+            args: [req.userId, cleanTitle, cleanMessage]
+        });
+
+        res.status(201).json({
+            success: true,
+            id: Number(result.lastInsertRowid),
+            message: 'Bug report submitted. Thank you!'
+        });
+    } catch (error) { handleError(res, error); }
+});
+
+// GET /api/bug-reports
+// The caller's own reports and their status.
+router.get('/bug-reports', async (req, res) => {
+    try {
+        const result = await db.execute({
+            sql: `SELECT id, title, status, created_at, updated_at
+                  FROM bug_reports WHERE user_id = ?
+                  ORDER BY id DESC LIMIT 50`,
+            args: [req.userId]
+        });
+        res.json({ reports: result.rows });
     } catch (error) { handleError(res, error); }
 });
 
