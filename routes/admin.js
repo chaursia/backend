@@ -95,6 +95,34 @@ router.use((req, res, next) => {
     next();
 });
 
+// Sidebar badge counts.
+// These were two remote queries executed SEQUENTIALLY on every admin request -
+// the biggest per-page latency cost, paid even by JSON polling endpoints that
+// never render the sidebar. Now fetched in parallel, cached briefly, and only
+// for actual HTML page loads.
+let sidebarCountsCache = { banned: 0, pendingReports: 0, at: 0 };
+const SIDEBAR_COUNTS_TTL_MS = 30 * 1000;
+
+async function getSidebarCounts() {
+    if (Date.now() - sidebarCountsCache.at < SIDEBAR_COUNTS_TTL_MS) return sidebarCountsCache;
+
+    const [bansRes, reportsRes] = await Promise.allSettled([
+        supabase.from('user_bans').select('id', { count: 'exact' }).eq('is_active', true),
+        db.execute("SELECT COUNT(*) as count FROM post_reports WHERE status = 'pending'")
+    ]);
+
+    sidebarCountsCache = {
+        banned: bansRes.status === 'fulfilled' && !bansRes.value.error
+            ? (bansRes.value.count || 0)
+            : sidebarCountsCache.banned,
+        pendingReports: reportsRes.status === 'fulfilled'
+            ? (reportsRes.value.rows[0]?.count || 0)
+            : sidebarCountsCache.pendingReports,
+        at: Date.now()
+    };
+    return sidebarCountsCache;
+}
+
 // Add Template Globals (Sidebar helpers)
 router.use(async (req, res, next) => {
     res.locals.currentPath = req.path;
@@ -106,20 +134,15 @@ router.use(async (req, res, next) => {
         anonKey: process.env.SUPABASE_ANON_KEY
     };
 
-    // Auto-fetch banned count for the sidebar badge
-    try {
-        const { count } = await supabase.from('user_bans').select('id', { count: 'exact' }).eq('is_active', true);
-        res.locals.bannedCount = count || 0;
-    } catch (e) {
-        res.locals.bannedCount = 0;
-    }
+    res.locals.bannedCount = 0;
+    res.locals.pendingReportsCount = 0;
 
-    // Auto-fetch pending social reports
-    try {
-        const reportRes = await db.execute("SELECT COUNT(*) as count FROM post_reports WHERE status = 'pending'");
-        res.locals.pendingReportsCount = reportRes.rows[0].count;
-    } catch (e) {
-        res.locals.pendingReportsCount = 0;
+    // Browser navigations send Accept: text/html; fetch/XHR calls do not.
+    const wantsHtml = req.method === 'GET' && (req.get('Accept') || '').includes('text/html');
+    if (wantsHtml) {
+        const counts = await getSidebarCounts();
+        res.locals.bannedCount = counts.banned;
+        res.locals.pendingReportsCount = counts.pendingReports;
     }
 
     next();
@@ -594,7 +617,8 @@ router.get('/bans', async (req, res) => {
         let query = supabase
             .from('user_bans')
             .select('*')
-            .order('created_at', { ascending: false });
+            .order('created_at', { ascending: false })
+            .limit(200);
 
         if (status !== 'all') {
             query = query.eq('is_active', status === 'active');
@@ -902,7 +926,8 @@ router.get('/mail', async (req, res) => {
         const { data: mailings } = await supabase
             .from('admin_mailings')
             .select('*')
-            .order('created_at', { ascending: false });
+            .order('created_at', { ascending: false })
+            .limit(200);
 
         res.render('mail-history', { mailings: mailings || [] });
     } catch (err) {
@@ -1423,6 +1448,7 @@ router.get('/social', async (req, res) => {
                 JOIN users u ON r.user_id = u.id
                 WHERE r.status = 'pending'
                 ORDER BY r.created_at DESC
+                LIMIT 100
             `),
             db.execute("SELECT * FROM users WHERE college_id = 'SYSTEM_ADMIN'"),
             db.execute('SELECT COUNT(*) as count FROM social_posts')
@@ -2252,7 +2278,7 @@ router.get('/chat', async (req, res) => {
                 sql: 'SELECT * FROM chat_messages ORDER BY is_pinned DESC, created_at DESC LIMIT ? OFFSET ?',
                 args: [limit, offset]
             }),
-            db.execute({ sql: 'SELECT cb.*, u.name as user_name FROM chat_bans cb LEFT JOIN users u ON cb.user_id = u.id ORDER BY cb.created_at DESC' }),
+            db.execute({ sql: 'SELECT cb.*, u.name as user_name FROM chat_bans cb LEFT JOIN users u ON cb.user_id = u.id ORDER BY cb.created_at DESC LIMIT 200' }),
             db.execute('SELECT COUNT(*) as count FROM chat_messages')
         ]);
 

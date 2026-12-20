@@ -241,6 +241,8 @@ async function initDb() {
     // every physical-barcode scan was a full table scan of users.
     const indexes = [
       'CREATE INDEX IF NOT EXISTS idx_users_barcode_id ON users(barcode_id)',
+      'CREATE INDEX IF NOT EXISTS idx_users_last_active ON users(last_active_at)',
+      'CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)',
       'CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages(created_at)',
       'CREATE INDEX IF NOT EXISTS idx_social_posts_created ON social_posts(created_at)',
       'CREATE INDEX IF NOT EXISTS idx_post_likes_post ON post_likes(post_id)',
@@ -277,6 +279,35 @@ async function checkConnection() {
 const supabaseUrl = process.env.SUPABASE_URL || 'https://placeholder.supabase.co';
 const supabaseKey = process.env.SUPABASE_SERVICE_KEY || 'placeholder';
 const supabase = createSupabaseClient(supabaseUrl, supabaseKey);
+
+// Startup diagnostics: surface the two mistakes that later show up as
+// confusing "permission denied" / "invalid API key" errors, without ever
+// printing a key. 1) the service key is actually an anon key, 2) the URL and
+// key belong to different Supabase projects.
+(function checkSupabaseConfig() {
+    try {
+        const urlRef = (supabaseUrl.match(/^https:\/\/([a-z0-9]+)\.supabase\.co/) || [])[1];
+
+        if (/^sb_secret_/.test(supabaseKey)) {
+            console.log('✅ SUPABASE_SERVICE_KEY looks like a secret API key');
+            return;
+        }
+        if (!supabaseKey.includes('.')) {
+            console.warn('⚠️ SUPABASE_SERVICE_KEY is not set to a service key.');
+            return;
+        }
+
+        const claims = JSON.parse(Buffer.from(supabaseKey.split('.')[1], 'base64url').toString('utf8'));
+        if (claims.role !== 'service_role') {
+            console.warn(`⚠️ SUPABASE_SERVICE_KEY has role "${claims.role}" (expected "service_role"). Admin DB queries will be denied.`);
+        } else {
+            console.log('✅ SUPABASE_SERVICE_KEY is a service_role key');
+        }
+        if (urlRef && claims.ref && urlRef !== claims.ref) {
+            console.warn(`⚠️ SUPABASE_URL (${urlRef}) and SUPABASE_SERVICE_KEY (${claims.ref}) belong to DIFFERENT projects.`);
+        }
+    } catch (e) { /* diagnostics only */ }
+})();
 
 // Fixup: ensure existing bans have is_active set (legacy records before column default)
 async function fixupBans() {

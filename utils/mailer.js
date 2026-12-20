@@ -9,7 +9,12 @@ const transporter = nodemailer.createTransport({
     auth: {
         user: gmailUser,
         pass: gmailPass
-    }
+    },
+    // Bound the waits: without these, an unreachable SMTP server can hang the
+    // health check (transporter.verify) or a send for minutes.
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 10000
 });
 
 /**
