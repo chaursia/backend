@@ -70,7 +70,7 @@
                     </div>
                     <% } %>
 
-                    <form action="/admin/users/<%= user.id %>/action" method="POST" data-reload="false" onsubmit="event.preventDefault();if(!confirm('Permanently delete this user? This cannot be undone.'))return;submitForm(this,event)">
+                    <form action="/admin/users/<%= user.id %>/action" method="POST" data-redirect="/admin/users" onsubmit="event.preventDefault();if(!confirm('Permanently delete this user? This cannot be undone.'))return;submitForm(this,event)">
                         <input type="hidden" name="_action" value="delete">
                         <button type="submit" class="mt-2 w-full text-sm font-medium text-red-600 border border-red-200 hover:bg-red-50 py-2 rounded-xl transition-colors">
                             Delete User

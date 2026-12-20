@@ -82,15 +82,15 @@
               <div class="absolute -top-2 <%= m.user_id === 0 ? '-left-2' : '-right-2' %> hidden group-hover:flex gap-0.5">
                 <% if (!m.is_deleted) { %>
                   <% if (m.is_pinned) { %>
-                  <form action="/admin/chat/unpin/<%= m.id %>" method="POST" data-reload="false" onsubmit="submitForm(this,event)">
+                  <form action="/admin/chat/unpin/<%= m.id %>" method="POST" onsubmit="submitForm(this,event)">
                     <button class="w-6 h-6 bg-white rounded-full shadow flex items-center justify-center text-yellow-600 hover:bg-yellow-50 text-[10px] border border-gray-200" title="Unpin">📌</button>
                   </form>
                   <% } else { %>
-                  <form action="/admin/chat/pin/<%= m.id %>" method="POST" data-reload="false" onsubmit="submitForm(this,event)">
+                  <form action="/admin/chat/pin/<%= m.id %>" method="POST" onsubmit="submitForm(this,event)">
                     <button class="w-6 h-6 bg-white rounded-full shadow flex items-center justify-center text-gray-500 hover:text-yellow-600 text-[10px] border border-gray-200" title="Pin">📌</button>
                   </form>
                   <% } %>
-                  <form action="/admin/chat/ban" method="POST" data-reload="false" onsubmit="submitForm(this,event)">
+                  <form action="/admin/chat/ban" method="POST" onsubmit="submitForm(this,event)">
                     <input type="hidden" name="user_id" value="<%= m.user_id %>">
                     <input type="hidden" name="reason" value="Inappropriate content">
                     <button class="w-6 h-6 bg-white rounded-full shadow flex items-center justify-center text-amber-600 hover:bg-amber-50 text-[10px] border border-gray-200" title="Ban user">🚫</button>
@@ -106,7 +106,7 @@
 
       <!-- Composer -->
       <div class="bg-[#f0eeeb] px-4 py-3 border-t border-[#ddd9d4]">
-        <form action="/admin/chat/send" method="POST" class="flex gap-2" data-reload="false" onsubmit="submitForm(this,event)">
+        <form action="/admin/chat/send" method="POST" class="flex gap-2" onsubmit="submitForm(this,event)">
           <input type="text" name="message" required placeholder="Message as Admin..." class="flex-1 bg-white border-0 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[#2b5278]/30 shadow-sm">
           <button type="submit" class="bg-[#2b5278] hover:bg-[#1d3d5c] text-white px-5 py-2.5 rounded-xl transition-colors shadow-sm flex items-center gap-2 text-sm font-medium">
             <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
@@ -136,7 +136,7 @@
               <p class="text-sm font-medium text-gray-900 truncate"><%= b.user_name || 'User #' + b.user_id %></p>
               <p class="text-[10px] text-gray-400 truncate"><%= b.reason %></p>
             </div>
-            <form action="/admin/chat/unban" method="POST" data-reload="false" onsubmit="submitForm(this,event)" class="ml-2 shrink-0">
+            <form action="/admin/chat/unban" method="POST" onsubmit="submitForm(this,event)" class="ml-2 shrink-0">
               <input type="hidden" name="user_id" value="<%= b.user_id %>">
               <button class="text-[10px] font-semibold text-green-600 bg-green-50 hover:bg-green-100 px-2.5 py-1 rounded-lg transition-colors">Unban</button>
             </form>
@@ -159,7 +159,7 @@
           <p class="text-xs text-gray-500">Restrict a user from sending messages</p>
         </div>
       </div>
-      <form action="/admin/chat/ban" method="POST" data-reload="false" onsubmit="submitForm(this,event)">
+      <form action="/admin/chat/ban" method="POST" onsubmit="submitForm(this,event)">
         <div class="mb-4">
           <label class="text-xs font-medium text-gray-600 block mb-1.5">User ID</label>
           <input type="number" name="user_id" required class="w-full text-sm border border-gray-200 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-500/30" placeholder="Enter user ID">

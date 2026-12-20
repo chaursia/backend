@@ -95,6 +95,19 @@ router.use((req, res, next) => {
     next();
 });
 
+// Keep the UI honest: a mutation invalidates the cached dashboard/sidebar
+// aggregates immediately instead of waiting for the TTL, and admin responses
+// are never served from the browser cache.
+router.use((req, res, next) => {
+    if (!isSafeMethod(req.method)) {
+        dashboardCache = { data: null, at: 0 };
+        sidebarCountsCache = { banned: 0, pendingReports: 0, at: 0 };
+    } else {
+        res.set('Cache-Control', 'no-store');
+    }
+    next();
+});
+
 // Sidebar badge counts.
 // These were two remote queries executed SEQUENTIALLY on every admin request -
 // the biggest per-page latency cost, paid even by JSON polling endpoints that

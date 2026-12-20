@@ -47,7 +47,17 @@ function submitForm(form, event) {
         if (!r.ok) throw new Error(text);
         return text ? JSON.parse(text) : {};
     })
-    .then(d => { showToast(d.error || 'Done!', d.error ? 'error' : 'success'); if (!d.error && form.dataset.reload !== 'false') setTimeout(() => location.reload(), 1000); })
+    .then(d => {
+        showToast(d.error || 'Done!', d.error ? 'error' : 'success');
+        if (d.error) return;
+        // data-redirect navigates elsewhere (e.g. after deleting the record the
+        // page is showing); otherwise refresh unless the form opts out.
+        if (form.dataset.redirect) {
+            setTimeout(() => { location.href = form.dataset.redirect; }, 800);
+            return;
+        }
+        if (form.dataset.reload !== 'false') setTimeout(() => location.reload(), 1000);
+    })
     .catch(e => showToast(e.message.startsWith('{') ? (JSON.parse(e.message).error || e.message) : e.message, 'error'))
     .finally(() => { if (btn) { btn.disabled = false; btn.textContent = btn._orig || 'Save'; } });
 }
