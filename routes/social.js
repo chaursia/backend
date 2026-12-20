@@ -154,7 +154,8 @@ router.get('/feed', requireSocialAccess, async (req, res) => {
                 EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) as has_liked,
                 op.content as original_content,
                 ou.name as original_author_name,
-                ou.verify_badge as original_author_verified
+                ou.verify_badge as original_author_verified,
+                CASE WHEN p.user_id = ? THEN 1 ELSE 0 END as is_own
             FROM social_posts p
             JOIN users u ON p.user_id = u.id
             LEFT JOIN social_posts op ON p.original_post_id = op.id
@@ -165,7 +166,7 @@ router.get('/feed', requireSocialAccess, async (req, res) => {
 
         const feedData = await db.execute({
             sql: feedSql,
-            args: [req.userId, limit, offset]
+            args: [req.userId, req.userId, limit, offset]
         });
 
         // Fill in fallback thumbnail for legacy ImageKit posts
@@ -213,7 +214,8 @@ router.get('/user/posts', requireSocialAccess, async (req, res) => {
                 EXISTS(SELECT 1 FROM post_likes WHERE post_id = p.id AND user_id = ?) as has_liked,
                 op.content as original_content,
                 ou.name as original_author_name,
-                ou.verify_badge as original_author_verified
+                ou.verify_badge as original_author_verified,
+                1 as is_own
             FROM social_posts p
             JOIN users u ON p.user_id = u.id
             LEFT JOIN social_posts op ON p.original_post_id = op.id
