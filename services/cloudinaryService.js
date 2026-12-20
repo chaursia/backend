@@ -9,9 +9,19 @@ require('./storageService').configureCloudinary();
  * Uploads a file buffer to Cloudinary
  * @param {Buffer} buffer - The file buffer
  * @param {string} mimeType - The mimetype of the file (e.g., 'image/png')
+ * @param {string} [folder] - Destination folder (defaults to the social feed)
  * @returns {Promise<Object>} - The Cloudinary upload result
  */
-const uploadToCloudinary = (buffer, mimeType) => {
+const uploadToCloudinary = (buffer, mimeType, folder = 'its_social_feed') => {
+    // Fail with an actionable message instead of a generic 500 when the
+    // deployment has no Cloudinary credentials.
+    const configured = !!(process.env.CLOUDINARY_URL ||
+        (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET));
+    if (!configured) {
+        const err = new Error('Image uploads are not configured on the server.');
+        err.status = 503;
+        return Promise.reject(err);
+    }
     return new Promise((resolve, reject) => {
         let resourceType = 'auto'; // Images/video
         if (mimeType === 'application/pdf' || mimeType.includes('document')) {
@@ -20,7 +30,7 @@ const uploadToCloudinary = (buffer, mimeType) => {
 
         const uploadStream = cloudinary.uploader.upload_stream(
             { 
-                folder: 'its_social_feed',
+                folder,
                 resource_type: resourceType
             },
             (error, result) => {
@@ -28,7 +38,9 @@ const uploadToCloudinary = (buffer, mimeType) => {
                     // Genericised: the raw provider error can echo request
                     // credentials in its payload and was returned to clients.
                     console.error("Cloudinary Upload Error:", error && error.message);
-                    return reject(new Error('Upload failed.'));
+                    const err = new Error('Image upload failed. Please try again.');
+                    err.status = 502;
+                    return reject(err);
                 }
                 resolve({
                     url: result.secure_url,

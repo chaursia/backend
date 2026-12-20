@@ -17,7 +17,7 @@ const { sendBulkEmail, sendPersonalizedEmail, checkSmtpConnection } = require('.
 const multer = require('multer');
 const fs = require('fs');
 const crypto = require('crypto');
-const { uploadToCloudinary } = require('../services/cloudinaryService');
+const { uploadToCloudinary, deleteFromCloudinary } = require('../services/cloudinaryService');
 const { getApiKey: getByseApiKey } = require('../services/byseService');
 const { deleteFile: deleteFromB2 } = require('../services/b2Service');
 
@@ -37,6 +37,16 @@ const socialUpload = multer({
 const libraryUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 50 * 1024 * 1024 } // 50MB limit for library docs
+});
+
+// Banner images for announcements
+const bannerUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+    fileFilter: (req, file, cb) => {
+        if (file.mimetype.startsWith('image/')) cb(null, true);
+        else cb(new Error('Only image files are allowed for the banner.'), false);
+    }
 });
 
 const router = express.Router();
@@ -782,21 +792,64 @@ router.get('/announcements/new', (req, res) => {
     res.render('announcement-form', { announcement: null });
 });
 
-router.post('/announcements', async (req, res) => {
-    const { title, body, target_course, target_branch, target_semester, publish_at } = req.body;
-    try {
-        const { error } = await supabase.from('announcements').insert({
-            title,
-            body,
-            target_course: target_course || null,
-            target_branch: target_branch || null,
-            target_semester: target_semester ? parseInt(target_semester) : null,
-            publish_at: publish_at || new Date().toISOString(),
-            created_by: req.adminUser?.id,
-        });
+/**
+ * Shared by the create/edit announcement handlers.
+ * Returns the record to write, or null after responding with an error.
+ */
+async function buildAnnouncementRecord(req, res, existing = null) {
+    const { title, body, target_course, target_branch, target_semester, publish_at } = req.body || {};
+    const type = req.body && req.body.type === 'banner' ? 'banner' : 'text';
 
+    if (!title || !String(title).trim()) {
+        respondOrRedirect(req, res, null, null, new Error('Title is required.'));
+        return null;
+    }
+    if (type === 'text' && (!body || !String(body).trim())) {
+        respondOrRedirect(req, res, null, null, new Error('Message is required for a text announcement.'));
+        return null;
+    }
+
+    let bannerUrl = existing?.banner_url || null;
+    let bannerPublicId = existing?.banner_public_id || null;
+
+    if (req.file) {
+        const uploaded = await uploadToCloudinary(req.file.buffer, req.file.mimetype, 'announcement_banners');
+        // Replace the old banner image if there was one.
+        if (bannerPublicId) await deleteFromCloudinary(bannerPublicId).catch(() => {});
+        bannerUrl = uploaded.url;
+        bannerPublicId = uploaded.public_id;
+    }
+
+    if (type === 'banner' && !bannerUrl) {
+        respondOrRedirect(req, res, null, null, new Error('Banner image is required for a banner announcement.'));
+        return null;
+    }
+
+    return {
+        title: String(title).trim(),
+        body: body || '',
+        type,
+        banner_url: bannerUrl,
+        banner_public_id: bannerPublicId,
+        target_course: target_course || null,
+        target_branch: target_branch || null,
+        target_semester: target_semester ? parseInt(target_semester) : null,
+        publish_at: publish_at || null,
+    };
+}
+
+router.post('/announcements', bannerUpload.single('banner'), async (req, res) => {
+    try {
+        const record = await buildAnnouncementRecord(req, res);
+        if (!record) return; // an error response was already sent
+
+        if (!record.publish_at) record.publish_at = new Date().toISOString();
+        record.created_by = req.adminUser?.id;
+
+        const { error } = await supabase.from('announcements').insert(record);
         if (error) throw error;
-        await logAudit(req.adminUser, 'create_announcement', 'announcement', title);
+
+        await logAudit(req.adminUser, 'create_announcement', 'announcement', record.title, { type: record.type });
         respondOrRedirect(req, res, '/admin/announcements');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -820,23 +873,24 @@ router.get('/announcements/:id/edit', async (req, res) => {
     }
 });
 
-router.post('/announcements/:id/edit', async (req, res) => {
-    const { title, body, target_course, target_branch, target_semester, publish_at } = req.body;
+router.post('/announcements/:id/edit', bannerUpload.single('banner'), async (req, res) => {
     try {
+        const { data: existing } = await supabase
+            .from('announcements')
+            .select('banner_url, banner_public_id')
+            .eq('id', req.params.id)
+            .maybeSingle();
+
+        const record = await buildAnnouncementRecord(req, res, existing || null);
+        if (!record) return; // an error response was already sent
+
         const { error } = await supabase
             .from('announcements')
-            .update({
-                title,
-                body,
-                target_course: target_course || null,
-                target_branch: target_branch || null,
-                target_semester: target_semester ? parseInt(target_semester) : null,
-                publish_at: publish_at || null,
-            })
+            .update(record)
             .eq('id', req.params.id);
 
         if (error) throw error;
-        await logAudit(req.adminUser, 'edit_announcement', 'announcement', req.params.id, { title });
+        await logAudit(req.adminUser, 'edit_announcement', 'announcement', req.params.id, { title: record.title, type: record.type });
         respondOrRedirect(req, res, '/admin/announcements');
     } catch (err) {
         respondOrRedirect(req, res, null, null, err);
@@ -845,8 +899,20 @@ router.post('/announcements/:id/edit', async (req, res) => {
 
 router.post('/announcements/:id/delete', async (req, res) => {
     try {
+        // Fetch the banner id first so the Cloudinary asset can be cleaned up.
+        const { data: announcement } = await supabase
+            .from('announcements')
+            .select('banner_public_id')
+            .eq('id', req.params.id)
+            .maybeSingle();
+
         const { error } = await supabase.from('announcements').delete().eq('id', req.params.id);
         if (error) throw error;
+
+        if (announcement?.banner_public_id) {
+            await deleteFromCloudinary(announcement.banner_public_id).catch(() => {});
+        }
+
         await logAudit(req.adminUser, 'delete_announcement', 'announcement', req.params.id);
         respondOrRedirect(req, res, '/admin/announcements');
     } catch (err) {

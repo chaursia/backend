@@ -58,7 +58,9 @@ const upload = multer({
             'application/pdf'
         ];
         if (!ALLOWED_MIME.includes(file.mimetype)) {
-            return cb(new Error('Unsupported file type. Allowed: images and PDF.'));
+            const err = new Error(`Unsupported file type (${file.mimetype}). Allowed: images and PDF.`);
+            err.status = 400;
+            return cb(err);
         }
         cb(null, true);
     }
@@ -459,7 +461,12 @@ router.post('/post', requireSocialAccess, upload.array('media', 4), async (req, 
         res.json({ success: true, message: 'Post created.', postId });
     } catch (e) {
         console.error("Post Creation Error:", e);
-        res.status(500).json({ error: 'Failed to create post.' });
+        const status = e.status || 500;
+        res.status(status).json({
+            error: status >= 500 && status !== 502 && status !== 503
+                ? 'Failed to create post.'
+                : e.message
+        });
     }
 });
 

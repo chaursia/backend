@@ -87,10 +87,33 @@ app.get('/', (req, res) => {
     });
 });
 
-// Global unhandled error handler
+// Global unhandled error handler.
+// Turns known client/upload faults into their real status codes. Multer and
+// body-parser errors used to fall through as a generic 500, so the app could
+// only show "Failed to create post" with no way to tell what broke.
 app.use((err, req, res, next) => {
     console.error('[System Fault Error]', err);
-    res.status(500).json({ error: 'Internal Server Architecture Error', message: err.message });
+
+    if (err && err.name === 'MulterError') {
+        const messages = {
+            LIMIT_FILE_SIZE: 'File is too large (max 25 MB).',
+            LIMIT_FILE_COUNT: 'Too many files.',
+            LIMIT_UNEXPECTED_FILE: 'Unexpected file field.'
+        };
+        return res.status(400).json({ error: messages[err.code] || `Upload error: ${err.message}` });
+    }
+    if (err && err.type === 'entity.too.large') {
+        return res.status(413).json({ error: 'Upload is too large for the server.' });
+    }
+    if (err && err.type === 'entity.parse.failed') {
+        return res.status(400).json({ error: 'Malformed request body.' });
+    }
+
+    const status = err && (err.status || err.statusCode) ? (err.status || err.statusCode) : 500;
+    if (status >= 500) {
+        return res.status(status).json({ error: 'Internal Server Architecture Error', message: err.message });
+    }
+    return res.status(status).json({ error: (err && err.message) || 'Request failed.' });
 });
 
 // Process-level crash catchers (prints to terminal before dying)
