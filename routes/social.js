@@ -4,6 +4,7 @@ const multer = require('multer');
 const crypto = require('crypto');
 const { db, supabase } = require('../db');
 const sessionStore = require('../utils/sessionStore');
+const { getFeatureSettings, getActiveBan, getCachedUser, touchLastActive } = require('../utils/requestCaches');
 const { uploadToCloudinary, deleteFromCloudinary } = require('../services/cloudinaryService');
 const { getApiKey, getUploadServer, getThumbnail, uploadVideo: uploadToByse, deleteVideo: deleteFromByse } = require('../services/byseService');
 const { uploadFile: uploadToB2, deleteFile: deleteFromB2, getDownloadUrl: getB2DownloadUrl, getUploadAuth: getB2UploadAuth } = require('../services/b2Service');
@@ -82,32 +83,27 @@ const requireSocialAccess = async (req, res, next) => {
         const session = sessionStore.decrypt(sessionId);
         if (!session || !session.user_id) throw new Error('Invalid token');
 
-        // 1. Verify User & Get College ID
-        const userRes = await db.execute({
-            sql: "SELECT id, college_id FROM users WHERE id = ?",
-            args: [session.user_id]
-        });
+        // 1. Verify User & Get College ID (cached, 60 s)
+        const user = await getCachedUser(db, session.user_id, 'id, college_id');
 
-        if (userRes.rows.length === 0) {
+        if (!user) {
             return res.status(403).json({ error: 'Account deleted.' });
         }
 
-        const user = userRes.rows[0];
+        touchLastActive(db, session.user_id);
 
-        // 2. Oracle Checks
-        const [settingsRes, banRes] = await Promise.all([
-            supabase.from('feature_settings').select('maintenance_mode, maintenance_message').eq('id', 1).single(),
-            supabase.from('user_bans').select('reason').eq('college_id', user.college_id).eq('is_active', true).maybeSingle()
+        // 2. Oracle Checks (cached, 30 s)
+        const [settings, ban] = await Promise.all([
+            getFeatureSettings(supabase),
+            getActiveBan(supabase, user.college_id)
         ]);
 
-        if (settingsRes.data) {
-            if (settingsRes.data.maintenance_mode) {
-                return res.status(503).json({ error: settingsRes.data.maintenance_message || 'System under maintenance.' });
-            }
+        if (settings && settings.maintenance_mode) {
+            return res.status(503).json({ error: settings.maintenance_message || 'System under maintenance.' });
         }
 
-        if (banRes.data) {
-            return res.status(403).json({ error: 'Your account is suspended.', reason: banRes.data.reason });
+        if (ban) {
+            return res.status(403).json({ error: 'Your account is suspended.', reason: ban.reason });
         }
 
         // Mutes block writes but not viewing. Wrapped so a missing table on an

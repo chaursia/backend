@@ -6,6 +6,7 @@ const router = express.Router();
 
 const { db, supabase } = require('../db');
 const sessionStore = require('../utils/sessionStore');
+const { getFeatureSettings, getActiveBan, getCachedUser, touchLastActive } = require('../utils/requestCaches');
 
 // Helper to determine status code
 const handleError = (res, error) => {
@@ -30,32 +31,28 @@ router.use(async (req, res, next) => {
         }
         req.userId = session.user_id;
 
-        // 1. Check Turso DB & Update DAU
-        // Use RETURNING to capture their college_id efficiently in one swoop.
-        const userRes = await db.execute({
-            sql: "UPDATE users SET last_active_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING college_id",
-            args: [session.user_id]
-        });
-
-        if (userRes.rows.length === 0) {
+        // Cached lookup instead of an awaited write on every request.
+        const user = await getCachedUser(db, session.user_id, 'id, college_id');
+        if (!user) {
             // User was deleted entirely via the Admin Panel User Management
             return res.status(403).json({ error: 'Your account has been deleted by an administrator.' });
         }
 
-        const collegeId = userRes.rows[0].college_id;
+        // Fire-and-forget DAU update, throttled to once per 5 minutes.
+        touchLastActive(db, session.user_id);
 
-        // 2. Parallel check: Admin bans & Global Maintenance Mode
-        const [settingsRes, banRes] = await Promise.all([
-            supabase.from('feature_settings').select('maintenance_mode, maintenance_message').eq('id', 1).single(),
-            supabase.from('user_bans').select('reason').eq('college_id', collegeId).eq('is_active', true).maybeSingle()
+        // Parallel check: Admin bans & Global Maintenance Mode (cached 30 s).
+        const [settings, ban] = await Promise.all([
+            getFeatureSettings(supabase),
+            getActiveBan(supabase, user.college_id)
         ]);
 
-        if (settingsRes.data && settingsRes.data.maintenance_mode) {
-            return res.status(503).json({ error: settingsRes.data.maintenance_message || 'System is currently under maintenance.' });
+        if (settings && settings.maintenance_mode) {
+            return res.status(503).json({ error: settings.maintenance_message || 'System is currently under maintenance.' });
         }
 
-        if (banRes.data) {
-            return res.status(403).json({ error: 'Your account is suspended.', reason: banRes.data.reason });
+        if (ban) {
+            return res.status(403).json({ error: 'Your account is suspended.', reason: ban.reason });
         }
 
     } catch(err) {

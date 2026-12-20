@@ -1,6 +1,7 @@
 const express = require('express');
 const { db } = require('../db');
 const sessionStore = require('../utils/sessionStore');
+const { getCachedUser } = require('../utils/requestCaches');
 const { getUploadAuth: getB2UploadAuth, getDownloadUrl: getB2DownloadUrl } = require('../services/b2Service');
 
 const router = express.Router();
@@ -43,16 +44,18 @@ router.use(async (req, res, next) => {
             return res.status(401).json({ error: 'Invalid session.' });
         }
 
-        const userRes = await db.execute({
-            sql: 'SELECT id, name, roll_no, profile_image, college_id, semester, section, verify_badge FROM users WHERE id = ?',
-            args: [session.user_id]
-        });
+        // Cached for 60 s: this row is read on every chat request.
+        const user = await getCachedUser(
+            db,
+            session.user_id,
+            'id, name, roll_no, profile_image, college_id, semester, section, verify_badge'
+        );
 
-        if (userRes.rows.length === 0) {
+        if (!user) {
             return res.status(403).json({ error: 'Account not found.' });
         }
 
-        req.user = userRes.rows[0];
+        req.user = user;
         req.user.first_name = (req.user.name || '').split(' ')[0] || req.user.name;
 
         // Chat bans must honour expiry and deactivation. Previously any row matched

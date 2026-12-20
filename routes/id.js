@@ -3,6 +3,7 @@ const { getQR, scanQR } = require('../services/idService');
 const { getUserById } = require('../services/authService');
 const sessionStore = require('../utils/sessionStore');
 const { supabase } = require('../db');
+const { getFeatureSettings } = require('../utils/requestCaches');
 
 const router = express.Router();
 
@@ -14,11 +15,7 @@ const router = express.Router();
 router.get('/getQR', async (req, res) => {
     // Check Admin Feature Toggle for QR
     try {
-        const { data: features } = await supabase
-            .from('feature_settings')
-            .select('qr_enabled, maintenance_mode, maintenance_message')
-            .eq('id', 1)
-            .single();
+        const features = await getFeatureSettings(supabase);
 
         if (features) {
             if (features.maintenance_mode) {
