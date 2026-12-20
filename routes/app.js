@@ -83,7 +83,7 @@ router.get('/announcements', async (req, res) => {
         const now = new Date().toISOString();
         const { data, error } = await supabase
             .from('announcements')
-            .select('id, title, body, type, banner_url, target_course, target_branch, target_semester, publish_at')
+            .select('id, title, body, type, banner_url, link_url, target_course, target_branch, target_semester, publish_at')
             .or(`publish_at.is.null,publish_at.lte.${now}`)
             .order('publish_at', { ascending: false, nullsFirst: true })
             // Bounded: this previously returned every announcement ever published.

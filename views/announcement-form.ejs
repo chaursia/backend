@@ -66,6 +66,15 @@
                         <textarea name="body" id="bodyField" rows="5" placeholder="Write the announcement message..." class="w-full text-sm border border-gray-200 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400 resize-y"><%= announcement ? announcement.body : '' %></textarea>
                     </div>
 
+                    <div>
+                        <label class="text-sm font-semibold text-gray-700 block mb-1.5">
+                            Link URL
+                            <span class="text-gray-400 font-normal">(optional)</span>
+                        </label>
+                        <input type="url" name="link_url" value="<%= announcement ? (announcement.link_url || '') : '' %>" placeholder="https://forms.gle/..." class="w-full text-sm border border-gray-200 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-400">
+                        <p class="text-xs text-gray-400 mt-1">If set, the app can open this link when the announcement is tapped (for example a form to fill out).</p>
+                    </div>
+
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
                         <div>
                             <label class="text-sm font-semibold text-gray-700 block mb-1.5">Target Course <span class="text-gray-400 font-normal">(leave blank for all)</span></label>

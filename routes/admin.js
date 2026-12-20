@@ -797,7 +797,7 @@ router.get('/announcements/new', (req, res) => {
  * Returns the record to write, or null after responding with an error.
  */
 async function buildAnnouncementRecord(req, res, existing = null) {
-    const { title, body, target_course, target_branch, target_semester, publish_at } = req.body || {};
+    const { title, body, link_url, target_course, target_branch, target_semester, publish_at } = req.body || {};
     const type = req.body && req.body.type === 'banner' ? 'banner' : 'text';
 
     if (!title || !String(title).trim()) {
@@ -825,12 +825,28 @@ async function buildAnnouncementRecord(req, res, existing = null) {
         return null;
     }
 
+    // Optional action link (e.g. a form to fill): must be an absolute http(s) URL.
+    const cleanLink = typeof link_url === 'string' ? link_url.trim() : '';
+    if (cleanLink) {
+        if (cleanLink.length > 2000) {
+            respondOrRedirect(req, res, null, null, new Error('Link URL is too long (max 2000 characters).'));
+            return null;
+        }
+        let parsed = null;
+        try { parsed = new URL(cleanLink); } catch (e) { parsed = null; }
+        if (!parsed || !['http:', 'https:'].includes(parsed.protocol)) {
+            respondOrRedirect(req, res, null, null, new Error('Link URL must be a valid http(s) URL.'));
+            return null;
+        }
+    }
+
     return {
         title: String(title).trim(),
         body: body || '',
         type,
         banner_url: bannerUrl,
         banner_public_id: bannerPublicId,
+        link_url: cleanLink || null,
         target_course: target_course || null,
         target_branch: target_branch || null,
         target_semester: target_semester ? parseInt(target_semester) : null,

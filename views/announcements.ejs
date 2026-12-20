@@ -33,6 +33,9 @@
                     <div class="flex items-center gap-2 mb-1.5">
                         <h3 class="font-semibold text-gray-900"><%= a.title %></h3>
                         <span class="text-xs font-medium px-2 py-0.5 rounded-full <%= a.type === 'banner' ? 'bg-purple-100 text-purple-700' : 'bg-gray-100 text-gray-600' %>"><%= a.type === 'banner' ? 'Banner' : 'Text' %></span>
+                        <% if (a.link_url) { %>
+                        <span class="text-xs bg-indigo-100 text-indigo-700 font-medium px-2 py-0.5 rounded-full" title="<%= a.link_url %>">Link</span>
+                        <% } %>
                         <% if (a.target_course) { %>
                         <span class="text-xs bg-blue-100 text-blue-700 font-medium px-2 py-0.5 rounded-full"><%= a.target_course %></span>
                         <% } else { %>
