@@ -97,20 +97,35 @@ router.get('/messages', async (req, res) => {
         // table grew. Deleted rows are excluded so soft-deleted messages stop
         // being returned at all.
         const MESSAGES_PAGE_SIZE = 200;
+
+        // Incremental polls: the app sends the newest id it already has, so a
+        // poll costs O(new messages) instead of re-shipping the whole history
+        // to every connected client.
+        const afterId = Number.parseInt(req.query.after_id, 10);
+        const isIncremental = Number.isFinite(afterId) && afterId > 0;
+
         // Newest 200 first, then presented pinned-first / oldest-first. A plain
         // "ORDER BY created_at ASC LIMIT 200" forever returned the OLDEST 200
         // messages, so once history grew past the limit new messages never
         // reached clients.
-        const messagesRes = await db.execute({
-            sql: `SELECT * FROM (
-                    SELECT * FROM chat_messages
-                    WHERE is_deleted = 0
-                    ORDER BY created_at DESC
-                    LIMIT ${MESSAGES_PAGE_SIZE}
-                  )
-                  ORDER BY is_pinned DESC, created_at ASC`,
-            args: []
-        });
+        const messagesRes = isIncremental
+            ? await db.execute({
+                sql: `SELECT * FROM chat_messages
+                      WHERE is_deleted = 0 AND id > ?
+                      ORDER BY id ASC
+                      LIMIT ${MESSAGES_PAGE_SIZE}`,
+                args: [afterId]
+              })
+            : await db.execute({
+                sql: `SELECT * FROM (
+                        SELECT * FROM chat_messages
+                        WHERE is_deleted = 0
+                        ORDER BY created_at DESC
+                        LIMIT ${MESSAGES_PAGE_SIZE}
+                      )
+                      ORDER BY is_pinned DESC, created_at ASC`,
+                args: []
+              });
 
         const parentIds = [...new Set(messagesRes.rows.filter(m => m.parent_id).map(m => m.parent_id))];
         let parentMap = {};

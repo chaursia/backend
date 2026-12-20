@@ -177,6 +177,9 @@ router.get('/me', async (req, res) => {
 
         res.json({
             user: mappedUser,
+            // Local numeric id: the app uses it for "is this mine" checks and
+            // to toggle reactions, which are keyed by user id.
+            user_id: user.id,
             profile_complete: isActuallyComplete
         });
     } catch (error) {
